@@ -1,0 +1,15 @@
+# build output
+build/
+dist/
+*.spec
+__pycache__/
+*.pyc
+# the ready-to-copy server folder for fractal is made from the files here (releases include it as a zip)
+Fractal Server/
+# the phone app's signing key and builds stay on this PC only (GitHub gets the key as a secret)
+android/build/
+android/*.jks
+*.jks
+# personal stuff
+custom covers/
+*.log

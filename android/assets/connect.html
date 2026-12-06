@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>Music Guide</title>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;min-height:100%;background:#0a0b0f;color:#f3f1ec;font-family:Roboto,system-ui,sans-serif}
+body{padding:40px 24px 30px;overflow-x:hidden}
+.bg{position:fixed;inset:0;z-index:-1;overflow:hidden}
+.bg i{position:absolute;border-radius:50%;filter:blur(70px);opacity:.45}
+.bg .a{width:120vw;height:120vw;left:-40vw;top:-50vw;background:radial-gradient(circle,#ff5c8a,transparent 65%);animation:d 18s ease-in-out infinite alternate}
+.bg .b{width:110vw;height:110vw;right:-50vw;bottom:-40vw;background:radial-gradient(circle,#7a5cff,transparent 65%);animation:d 24s ease-in-out infinite alternate-reverse}
+@keyframes d{to{transform:translate(18vw,10vh) scale(1.1)}}
+.logo{width:84px;height:84px;border-radius:26px;margin:20px auto 22px;display:grid;place-items:center;background:linear-gradient(140deg,#ff5c8a,#ff8a5c);box-shadow:0 18px 44px rgba(255,92,138,.4);animation:pop .7s cubic-bezier(.3,1.5,.5,1)}
+.logo svg{width:44px;height:44px;color:#fff;animation:bob 1.4s ease-in-out infinite}
+@keyframes pop{from{transform:scale(.4) rotate(-20deg);opacity:0}}
+@keyframes bob{50%{transform:translateY(-3px) rotate(-6deg)}}
+h1{text-align:center;font-size:30px;margin:0 0 8px;letter-spacing:-.6px}
+p.sub{text-align:center;color:#a7a7b2;margin:0 0 30px;line-height:1.5}
+label{display:block;font-size:12px;font-weight:800;letter-spacing:1.2px;text-transform:uppercase;color:#8a8a96;margin:18px 4px 8px}
+input{width:100%;height:54px;border-radius:16px;border:1px solid rgba(255,255,255,.12);background:rgba(0,0,0,.35);color:#fff;font-size:18px;padding:0 16px;outline:none}
+input:focus{border-color:#ff5c8a}
+#key{letter-spacing:4px;text-transform:uppercase;font-weight:700}
+button{width:100%;height:56px;border:0;border-radius:28px;margin-top:26px;background:#ff5c8a;color:#1d0710;font-size:17px;font-weight:800;box-shadow:0 12px 30px rgba(255,92,138,.4)}
+button:active{transform:scale(.96)}
+button.ghost{background:rgba(255,255,255,.08);color:#f3f1ec;box-shadow:none;margin-top:12px}
+.msg{margin-top:18px;padding:14px 16px;border-radius:14px;background:rgba(255,92,138,.15);color:#ffb3c4;line-height:1.45;display:none}
+.msg.on{display:block}
+.msg.ok{background:rgba(74,222,128,.15);color:#a7f3c4}
+.help{margin-top:32px;color:#a7a7b2;font-size:14px;line-height:1.6;background:rgba(255,255,255,.05);border-radius:18px;padding:16px 18px}
+.help b{color:#f3f1ec}
+.help ol{margin:8px 0 0;padding-left:20px}
+</style>
+</head>
+<body>
+<div class="bg"><i class="a"></i><i class="b"></i></div>
+<div class="logo"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M9 17.5a3 3 0 1 1-2-2.83V5.6c0-.5.37-.93.87-1l10-1.5A1 1 0 0 1 19 4.1v11.4a3 3 0 1 1-2-2.83V8.2l-8 1.2z"/></svg></div>
+<h1>Music Guide</h1>
+<p class="sub" id="sub">Connect to the PC that has your music.</p>
+<label for="host">Music PC</label>
+<input id="host" value="fractal" autocapitalize="none" autocorrect="off" spellcheck="false">
+<label for="key">Phone code</label>
+<input id="key" placeholder="ABCD-EFGH" autocapitalize="characters" autocorrect="off" spellcheck="false" maxlength="9">
+<button id="go">Connect</button>
+<button class="ghost" id="retry" style="display:none">Try again</button>
+<div class="msg" id="msg"></div>
+<div class="help"><b>Works anywhere, on Wi-Fi or mobile data:</b>
+<ol>
+<li>Install <b>Tailscale</b> (free) on this phone and on fractal, and sign in to the same account on both.</li>
+<li>Run <b>Music Guide Server</b> on fractal. Its setup page shows the phone code.</li>
+<li>Type <b>fractal</b> above, or the 100.x.x.x address shown there, and the code.</li>
+</ol></div>
+<script>
+const $=s=>document.querySelector(s);
+try{const s=JSON.parse(Native.saved());if(s.host)$("#host").value=s.host.replace(/:48721$/,"");if(s.key)$("#key").value=s.key}catch(e){}
+if(location.search.includes("lost")){$("#sub").textContent="Can't reach your music PC right now.";$("#retry").style.display="block";
+  show("Check that fractal is on and that Tailscale is connected on this phone. Music that's already playing keeps going.")}
+function show(t,ok){const m=$("#msg");m.textContent=t;m.className="msg on"+(ok?" ok":"")}
+$("#retry").onclick=()=>Native.retry();
+$("#key").oninput=e=>{let v=e.target.value.toUpperCase().replace(/[^A-Z0-9]/g,"");if(v.length>4)v=v.slice(0,4)+"-"+v.slice(4,8);e.target.value=v};
+$("#go").onclick=()=>{const h=$("#host").value.trim(),k=$("#key").value.trim();if(!h||k.length<9)return show("Type the music PC's name and the 8-character phone code.");
+  $("#go").textContent="Connecting…";Native.test(h,k)};
+window.onTest=r=>{$("#go").textContent="Connect";
+  if(r.error)return show("Couldn't reach "+$("#host").value+". Is fractal on, Music Guide Server running there, and Tailscale connected on this phone?");
+  if(r.app!=="Music Guide")return show("Something answered, but it isn't Music Guide.");
+  if(!r.keyOk)return show("That phone code isn't right. It's shown on fractal's Music Guide setup page.");
+  show("Connected!",true);setTimeout(()=>Native.connect($("#host").value,$("#key").value),300)};
+window.mgBack=()=>false;
+</script>
+</body>
+</html>
