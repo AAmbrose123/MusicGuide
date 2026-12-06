@@ -35,7 +35,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 APP_NAME = "Music Guide"
-VERSION = "2.2.0"
+VERSION = "2.3.0"
 FROZEN = getattr(sys, "frozen", False)
 HERE = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
 BUNDLE = Path(getattr(sys, "_MEIPASS", HERE))
@@ -1623,6 +1623,33 @@ def _has_pil():
 
 # --------------------------------------------------------------------------- web server
 
+GET_PAGE = """<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Get Music Guide</title><style>
+*{box-sizing:border-box}body{margin:0;min-height:100vh;background:#0a0b0f;color:#f3f1ec;font-family:Roboto,system-ui,sans-serif;padding:40px 22px;text-align:center;overflow-x:hidden}
+.bg{position:fixed;inset:0;z-index:-1}.bg i{position:absolute;border-radius:50%;filter:blur(70px);opacity:.45}
+.a{width:120vw;height:120vw;left:-40vw;top:-50vw;background:radial-gradient(circle,#ff5c8a,transparent 65%)}
+.b{width:110vw;height:110vw;right:-50vw;bottom:-40vw;background:radial-gradient(circle,#7a5cff,transparent 65%)}
+.logo{width:88px;height:88px;border-radius:28px;margin:10px auto 22px;display:grid;place-items:center;background:linear-gradient(140deg,#ff5c8a,#ff8a5c);box-shadow:0 18px 44px rgba(255,92,138,.4)}
+h1{margin:0 0 8px;font-size:30px}p{color:#a7a7b2;line-height:1.5;margin:0 0 26px}
+a.btn{display:block;height:58px;line-height:58px;border-radius:29px;background:#ff5c8a;color:#1d0710;font-weight:800;font-size:18px;text-decoration:none;box-shadow:0 12px 30px rgba(255,92,138,.4)}
+.box{margin-top:26px;background:rgba(255,255,255,.06);border-radius:18px;padding:16px 18px;text-align:left;color:#cfcdd6;line-height:1.6}
+.box b{color:#fff}.code{font-family:monospace;font-size:26px;letter-spacing:4px;color:#fff;font-weight:800;text-align:center;margin:6px 0 2px}
+ol{padding-left:20px;margin:6px 0 0}
+</style></head><body><div class="bg"><i class="a"></i><i class="b"></i></div>
+<div class="logo"><svg viewBox="0 0 24 24" width="46" height="46" fill="#fff"><path d="M9 17.5a3 3 0 1 1-2-2.83V5.6c0-.5.37-.93.87-1l10-1.5A1 1 0 0 1 19 4.1v11.4a3 3 0 1 1-2-2.83V8.2l-8 1.2z"/></svg></div>
+<h1>Music Guide</h1><p>Your music, anywhere.</p>
+<a class="btn" id="dl" href="{APK}" download="MusicGuide.apk">Download the app</a>
+<div class="box"><ol>
+<li>Tap <b>Download the app</b>, then open the file when it finishes. If Android asks, allow your browser to <b>install unknown apps</b>.</li>
+<li>Open <b>Music Guide</b> and connect with:<div class="code">{KEY}</div>Music PC: <b>{HOST}</b></li>
+<li>To listen away from home, install <b>Tailscale</b> from the Play Store and sign in to the same account as fractal.</li>
+</ol></div>
+<script>
+if(!"{HAVE}"){const d=document.getElementById("dl");d.removeAttribute("href");d.textContent="The app file isn't on this PC yet";d.style.opacity=.5}
+if(!/android/i.test(navigator.userAgent)){document.querySelector("p").textContent="This app is for Android phones."}
+</script></body></html>"""
+
+
 def make_handler(app):
     class H(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -1703,6 +1730,13 @@ def make_handler(app):
                 if q.get("k"):                         # remember the code so pictures and songs load without it
                     hdr["Set-Cookie"] = f"mgk={urllib.parse.quote(q['k'])}; Path=/; Max-Age=315360000; SameSite=Lax"
                 return self._send(200, body, "text/html; charset=utf-8", hdr)
+            if p == "/phone/get":                          # what the QR code opens on the phone
+                have = (PHONE_DIR / "MusicGuide.apk").exists()
+                key = app.phone_key()
+                host = (self.headers.get("Host") or "").split(":")[0]
+                html = GET_PAGE.replace("{KEY}", key).replace("{HOST}", host).replace(
+                    "{APK}", f"/phone/MusicGuide.apk?k={urllib.parse.quote(key)}" if have else "").replace("{HAVE}", "1" if have else "")
+                return self._send(200, html.encode("utf-8"), "text/html; charset=utf-8", {"Cache-Control": "no-store"})
             if p == "/phone/apk_version":
                 try:
                     code = int((PHONE_DIR / "apk_version.txt").read_text().strip())
