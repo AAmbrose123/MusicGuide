@@ -35,15 +35,19 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 APP_NAME = "Music Guide"
-VERSION = "2.3.0"
+VERSION = "3.3.0"
 FROZEN = getattr(sys, "frozen", False)
 HERE = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
 BUNDLE = Path(getattr(sys, "_MEIPASS", HERE))
+# the tag reader (mutagen) comes with Music Guide too, so song names, albums and lengths are read whichever Python runs it
+for _whl in sorted((HERE / "vendor").glob("*.whl")):
+    sys.path.append(str(_whl))
 UI_FILE = BUNDLE / "music_ui.html"
 
 _base = os.environ.get("APPDATA") or str(Path.home() / ".config")
 DATA_DIR = Path(os.environ.get("MUSICGUIDE_DATA", Path(_base) / "MusicGuide"))
 ART_DIR = DATA_DIR / "art"
+PL_ART_DIR = DATA_DIR / "playlist pictures"     # your own picture for a playlist: pl_<playlist id>.jpg
 LYRICS_DIR = DATA_DIR / "lyrics"
 CONFIG_FILE = DATA_DIR / "config.json"
 LIB_FILE = DATA_DIR / "library.json"
@@ -51,10 +55,11 @@ USER_FILE = DATA_DIR / "user.json"
 INFO_FILE = DATA_DIR / "online.json"
 CUSTOM_ART_DIR = HERE / "custom covers"          # custom covers\<album id>.jpg beats everything
 PORT = int(os.environ.get("MUSICGUIDE_PORT", 48721))
-SERVER = "--server" in sys.argv               # music server for the phone app (runs on the PC that has the music)
+BACKGROUND = "--background" in sys.argv or "--server" in sys.argv   # no window: just keeps serving the phone
 PHONE_UI = BUNDLE / "phone_ui.html"
-PHONE_DIR = HERE / "phone"                      # MusicGuide.apk + apk_version.txt: the phone app updates itself from here
-KEY_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+PHONE_DIR = next((d for d in (HERE / "phone", BUNDLE / "phone") if (d / "MusicGuide.apk").exists()), HERE / "phone")
+PAIRS = {}                                      # phones asking to connect: id -> {device, secret, state, token, at}
+PAIR_LOCK = threading.Lock()
 
 UA = {"User-Agent": f"MusicGuide/{VERSION} ( https://github.com/AAmbrose123 )"}
 LIB_VERSION = 2          # bump to re-read every file's tags once (2: singles vs albums)
@@ -68,6 +73,7 @@ AUDIO_EXT = {".mp3", ".flac", ".m4a", ".m4b", ".aac", ".mp4", ".ogg", ".oga", ".
              ".aif", ".aiff", ".aifc", ".ape", ".wv", ".mpc", ".alac", ".dsf", ".dff", ".webm", ".weba", ".mka"}
 # what the app window (Edge WebView2 / Chromium) plays by itself; everything else goes through ffmpeg or VLC
 PLAYABLE = {".mp3", ".flac", ".m4a", ".m4b", ".aac", ".mp4", ".ogg", ".oga", ".opus", ".wav", ".webm", ".weba"}
+PHONE_PLAYS = {".mp3", ".flac", ".m4a", ".mp4", ".aac", ".ogg", ".oga", ".opus", ".wav"}
 IMAGE_EXT = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp")
 COVER_WORDS = ("cover", "folder", "front", "album", "albumart", "albumartlarge", "albumartsmall", "art", "artwork")
 SKIP_DIRS = {"$recycle.bin", "system volume information", "@eadir", "#recycle", ".trash", ".trashes",
@@ -483,7 +489,51 @@ def find_ffmpeg():
         if c.is_file():
             find_ffmpeg.hit = str(c)
             return find_ffmpeg.hit
+    try:                                         # the copy that comes with Music Guide (imageio-ffmpeg)
+        import imageio_ffmpeg
+        c = imageio_ffmpeg.get_ffmpeg_exe()
+        if c and os.path.isfile(c):
+            find_ffmpeg.hit = c
+            return c
+    except Exception:
+        pass
     return None
+
+
+def log_line(msg):
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        with open(DATA_DIR / "phone.log", "a", encoding="utf-8") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S") + " " + msg + "\n")
+    except OSError:
+        pass
+
+
+def ensure_ffmpeg():
+    """The phone needs the converter to skip around in songs: if it's missing, fetch it (the same ffmpeg build that
+    the imageio-ffmpeg package ships, straight from PyPI) into Music Guide's own folder. No installer, no pip."""
+    if find_ffmpeg() or os.name != "nt":
+        return
+    import zipfile, io
+    dest = DATA_DIR / "ffmpeg" / "ffmpeg.exe"
+    for attempt in range(3):
+        try:
+            meta = json.loads(http_get("https://pypi.org/pypi/imageio-ffmpeg/json", timeout=20))
+            url = next(f["url"] for f in meta["urls"] if f["filename"].endswith("win_amd64.whl"))
+            data = http_get(url, timeout=300)
+            with zipfile.ZipFile(io.BytesIO(data)) as z:
+                exe = next(n for n in z.namelist() if n.startswith("imageio_ffmpeg/binaries/ffmpeg") and n.endswith(".exe"))
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                tmp = dest.with_suffix(".part")
+                tmp.write_bytes(z.read(exe))
+                os.replace(tmp, dest)
+            find_ffmpeg.hit = None
+            if find_ffmpeg():
+                log_line("Audio converter ready: " + str(dest))
+                return
+        except Exception as e:
+            log_line(f"Couldn't get the audio converter (try {attempt + 1}): {e}")
+        time.sleep(60)
 
 
 def find_vlc():
@@ -549,15 +599,15 @@ class Library:
         self.app = app
         self.lock = threading.RLock()
         c = load_json(LIB_FILE, {})
-        if c.get("v") != LIB_VERSION:
-            for rec in c.get("files", {}).values():
-                rec["s"] = -1                            # older cache: read the tags again on the next scan
+        for rec in c.get("files", {}).values():
+            if c.get("v") != LIB_VERSION or not rec.get("du"):
+                rec["s"] = -1                            # older cache, or no song length yet: read the tags again
         self.files = c.get("files", {})          # path -> tag record (+ s size, m mtime)
         self.dirimgs = c.get("dirimgs", {})      # folder -> image file names in it (for covers)
         self.last = c.get("last", 0)
         self.status = {"scanning": False, "phase": "", "found": 0, "read": 0, "toread": 0,
                        "offline": [], "error": "", "last": self.last}
-        self.rev = 1
+        self.rev = int(time.time() * 1000)        # never repeats after a restart, so phones always notice a changed library
         self.view = None
         self.payload = None
         self.build()
@@ -1462,26 +1512,44 @@ class App:
     def status(self):
         s = dict(self.lib.status)
         s.update(rev=self.lib.rev, art=self.info.rev, queue=self.info.queued())
+        with PAIR_LOCK:
+            s["pairs"] = [{"id": k, "device": r["device"]} for k, r in PAIRS.items()
+                          if r["state"] == "pending" and time.time() - r["at"] < 300]
         return s
 
     def state(self, local=True):
-        cfg = {k: v for k, v in self.config.items() if k != "phone_key"}
+        cfg = {k: v for k, v in self.config.items() if k not in ("phone_key", "devices")}
         out = {"version": VERSION, "config": cfg, "user": self.user, "status": self.status(),
                "vlc": bool(find_vlc()) and local, "ffmpeg": bool(find_ffmpeg()), "pillow": _has_pil(),
-               "window": App.window is not None, "os": os.name, "server": SERVER}
-        if SERVER and local:
-            out["phone"] = {"key": self.phone_key(), "port": PORT, "addrs": server_addresses()}
+               "window": App.window is not None, "os": os.name}
+        if local:
+            out["phone"] = {"port": PORT, "lan": lan_addresses(), "away": away_url(self), "awayOn": bool(self.config.get("away")),
+                            "awayState": dict(AWAY), "awayPort": AWAY_PORT, "awayManual": bool(self.config.get("awayManual")),
+                            "devices": [{k: d.get(k) for k in ("id", "name", "added", "last")} for d in self.config.get("devices", [])],
+                            "apk": (PHONE_DIR / "MusicGuide.apk").exists(),
+                            "keep": self.config.get("keepForPhone", True), "startup": startup_on()}
         return out
 
-    def phone_key(self):
-        k = self.config.get("phone_key")
-        if not k:
-            import secrets
-            k = "".join(secrets.choice(KEY_CHARS) for _ in range(8))
-            k = k[:4] + "-" + k[4:]
-            self.config["phone_key"] = k
-            self.save_config()
-        return k
+    def device_for(self, token):
+        import hmac
+        token = (token or "").strip()
+        if len(token) < 20:
+            return None
+        for d in self.config.get("devices", []):
+            if hmac.compare_digest(d.get("token", ""), token):
+                if time.time() - d.get("last", 0) > 300:          # remember when each phone was last here
+                    d["last"] = int(time.time())
+                    self.save_config()
+                return d
+        return None
+
+    def add_device(self, name):
+        import secrets
+        d = {"id": secrets.token_hex(4), "name": (name or "Phone")[:60], "token": secrets.token_urlsafe(32),
+             "added": int(time.time()), "last": int(time.time())}
+        self.config.setdefault("devices", []).append(d)
+        self.save_config()
+        return d
 
     # ---- actions called from the page
     def add_library(self, path, name=""):
@@ -1570,6 +1638,47 @@ class App:
         self.info.rev += 1
         return {"ok": True}
 
+    def playlist_picture(self, pid, data):
+        """Set (data: a data: URL or base64 image) or remove (no data) a playlist's own picture."""
+        import base64
+        pid = re.sub(r"[^A-Za-z0-9_-]", "", str(pid))
+        with self.ulock:
+            pl = next((x for x in self.user["playlists"] if x.get("id") == pid), None)
+        if not pl:
+            return {"error": "Playlist not found"}
+        dest = PL_ART_DIR / f"pl_{pid}.jpg"
+        if not data:
+            try:
+                dest.unlink()
+            except OSError:
+                pass
+            with self.ulock:
+                pl.pop("img", None)
+            self.save_user()
+            return {"ok": True, "img": 0}
+        try:
+            raw = base64.b64decode(data.split(",", 1)[-1])
+            PL_ART_DIR.mkdir(parents=True, exist_ok=True)
+            try:
+                from PIL import Image
+                import io
+                with Image.open(io.BytesIO(raw)) as im:
+                    im = im.convert("RGB")
+                    w, h = im.size
+                    s = min(w, h)
+                    im = im.crop(((w - s) // 2, (h - s) // 2, (w - s) // 2 + s, (h - s) // 2 + s))   # square, from the middle
+                    im.thumbnail((1000, 1000), Image.LANCZOS)
+                    im.save(dest, "JPEG", quality=88)
+            except ImportError:
+                dest.write_bytes(raw)
+        except Exception as e:
+            return {"error": f"Couldn't use that picture ({e})"}
+        v = int(time.time())
+        with self.ulock:
+            pl["img"] = v
+        self.save_user()
+        return {"ok": True, "img": v}
+
     def export_playlist(self, pid):
         pl = next((x for x in self.user["playlists"] if x["id"] == pid), None)
         if not pl:
@@ -1589,28 +1698,334 @@ class App:
         return {"ok": True, "path": str(dest)}
 
 
-def server_addresses():
-    """Ways the phone can reach this PC: its Tailscale address (works anywhere), its name and its home-network IPs."""
-    out = []
-    ts = shutil.which("tailscale") or next((p for p in (r"C:\Program Files\Tailscale\tailscale.exe",
-                                                       r"C:\Program Files (x86)\Tailscale\tailscale.exe") if os.path.isfile(p)), None)
-    if ts:
+def html_esc(x):
+    import html
+    return html.escape(str(x))
+
+
+# --------------------------------------------------------------------------- away from home (built in)
+# The phone reaches this PC from anywhere through the home router: Music Guide asks the router to forward one port
+# (UPnP), and that port only speaks HTTPS with this PC's own certificate. The phone learns the certificate's
+# fingerprint when it pairs at home and refuses anything else, and every request needs that phone's own key.
+AWAY_PORT = int(os.environ.get("MUSICGUIDE_AWAY_PORT", 48722))
+CERT_DIR = DATA_DIR / "https"
+
+
+def https_cert():
+    """(cert file, key file, SHA-256 fingerprint) - made once, kept in Music Guide's data folder."""
+    cert, key = CERT_DIR / "cert.pem", CERT_DIR / "key.pem"
+    if not (cert.exists() and key.exists()):
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from cryptography.x509.oid import NameOID
+        import datetime
+        import socket
+        k = ec.generate_private_key(ec.SECP256R1())
+        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, f"Music Guide on {socket.gethostname()}")])
+        now = datetime.datetime.now(datetime.timezone.utc)
+        c = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(k.public_key())
+             .serial_number(x509.random_serial_number()).not_valid_before(now - datetime.timedelta(days=1))
+             .not_valid_after(now + datetime.timedelta(days=36500)).sign(k, hashes.SHA256()))
+        CERT_DIR.mkdir(parents=True, exist_ok=True)
+        key.write_bytes(k.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                        serialization.NoEncryption()))
+        cert.write_bytes(c.public_bytes(serialization.Encoding.PEM))
+    import ssl
+    der = ssl.PEM_cert_to_DER_cert(cert.read_text())
+    return cert, key, hashlib.sha256(der).hexdigest()
+
+
+class Upnp:
+    """Asks the home router (Internet Gateway Device) to forward a port to this PC."""
+    ST = ("urn:schemas-upnp-org:device:InternetGatewayDevice:2", "urn:schemas-upnp-org:device:InternetGatewayDevice:1",
+          "urn:schemas-upnp-org:service:WANIPConnection:2", "urn:schemas-upnp-org:service:WANIPConnection:1",
+          "urn:schemas-upnp-org:service:WANPPPConnection:1", "upnp:rootdevice")
+
+    def __init__(self, location=None):
+        self.location, self.control, self.stype = location, None, None
+
+    @staticmethod
+    def discover(lan_ip=None, timeout=3.0):
+        import socket
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+        s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)
         try:
-            r = subprocess.run([ts, "ip", "-4"], capture_output=True, text=True, timeout=5, creationflags=NOWIN)
-            for ip in r.stdout.split():
-                out.append({"addr": ip, "kind": "Tailscale (anywhere)"})
-        except Exception:
+            if lan_ip:
+                s.bind((lan_ip, 0))
+                s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(lan_ip))
+        except OSError:
             pass
-    import socket
-    name = socket.gethostname()
-    out.append({"addr": name.lower(), "kind": "PC name (Tailscale or home Wi-Fi)"})
+        s.settimeout(0.5)
+        for st in Upnp.ST:
+            msg = ("M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\n"
+                   f"MX: 2\r\nST: {st}\r\n\r\n").encode()
+            try:
+                s.sendto(msg, ("239.255.255.250", 1900))
+            except OSError:
+                pass
+        found, end = [], time.time() + timeout
+        while time.time() < end:
+            try:
+                data, _ = s.recvfrom(4096)
+            except OSError:
+                continue
+            m = re.search(rb"(?im)^location:\s*(\S+)", data)
+            if m and m.group(1).decode() not in found:
+                found.append(m.group(1).decode())
+        s.close()
+        return found
+
+    def load(self):
+        """Find the WAN connection service on the router's description page."""
+        import xml.etree.ElementTree as ET
+        root = ET.fromstring(http_get(self.location, timeout=6))
+
+        def tag(e):
+            return e.tag.rsplit("}", 1)[-1]
+        base = self.location
+        for e in root.iter():
+            if tag(e) == "URLBase" and (e.text or "").strip():
+                base = e.text.strip()
+        for svc in root.iter():
+            if tag(svc) != "service":
+                continue
+            f = {tag(c): (c.text or "").strip() for c in svc}
+            if "WANIPConnection" in f.get("serviceType", "") or "WANPPPConnection" in f.get("serviceType", ""):
+                self.stype = f["serviceType"]
+                self.control = urllib.parse.urljoin(base, f.get("controlURL", ""))
+                return True
+        return False
+
+    def call(self, action, **args):
+        body = "".join(f"<{k}>{html_esc(v)}</{k}>" for k, v in args.items())
+        env = ('<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" '
+               's:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"><s:Body>'
+               f'<u:{action} xmlns:u="{self.stype}">{body}</u:{action}></s:Body></s:Envelope>')
+        req = urllib.request.Request(self.control, data=env.encode("utf-8"), method="POST", headers={
+            "Content-Type": 'text/xml; charset="utf-8"', "SOAPAction": f'"{self.stype}#{action}"'})
+        try:
+            with urllib.request.urlopen(req, timeout=8) as r:
+                text = r.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            text = e.read().decode("utf-8", "replace")
+            m = re.search(r"<errorDescription>([^<]*)", text)
+            raise OSError(m.group(1) if m else f"router said {e.code}")
+        return {m.group(1): m.group(2) for m in re.finditer(r"<(?:\w+:)?(New\w+)>([^<]*)<", text)}
+
+    def external_ip(self):
+        return self.call("GetExternalIPAddress").get("NewExternalIPAddress", "")
+
+    def add(self, port, lan_ip, lease=7 * 86400):
+        args = dict(NewRemoteHost="", NewExternalPort=port, NewProtocol="TCP", NewInternalPort=port,
+                    NewInternalClient=lan_ip, NewEnabled=1, NewPortMappingDescription="Music Guide (phone)")
+        try:
+            self.call("AddPortMapping", NewLeaseDuration=lease, **args)
+        except OSError:
+            self.call("AddPortMapping", NewLeaseDuration=0, **args)      # some routers only take "forever"
+
+    def remove(self, port):
+        self.call("DeletePortMapping", NewRemoteHost="", NewExternalPort=port, NewProtocol="TCP")
+
+
+AWAY = {"state": "off", "ip": "", "detail": "", "at": 0, "manual": False}
+AWAY_LOCK = threading.Lock()
+
+
+def public_ip():
+    """This home's address on the internet, as the outside world sees it."""
+    for url in ("https://api.ipify.org", "https://ifconfig.me/ip", "https://icanhazip.com"):
+        try:
+            ip = http_get(url, timeout=6).decode().strip()
+            if re.fullmatch(r"\d+\.\d+\.\d+\.\d+", ip):
+                return ip
+        except Exception:
+            continue
+    return ""
+
+
+def away_refresh(app):
+    """Open (or re-open) the router port and find the address the phone should use away from home."""
+    with AWAY_LOCK:
+        lan = (lan_addresses() or [""])[0]
+        pub = public_ip()
+        st = {"ip": pub, "at": time.time(), "lan": lan, "manual": bool(app.config.get("awayManual"))}
+        if not lan:
+            st.update(state="error", detail="This PC isn't on a home network.")
+        elif app.config.get("awayManual"):
+            st.update(state="on" if pub else "error", detail="" if pub else "Couldn't find this home's internet address.")
+        else:
+            routers = [l for l in Upnp.discover(lan) if l]
+            gw = None
+            for loc in routers:
+                u = Upnp(loc)
+                try:
+                    if u.load():
+                        gw = u
+                        break
+                except Exception:
+                    continue
+            if not gw:
+                st.update(state="norouter", detail="Your router didn't answer (UPnP is off or not supported).")
+            else:
+                try:
+                    gw.add(AWAY_PORT, lan)
+                    wan = gw.external_ip()
+                    if wan and not is_public(wan):
+                        st.update(state="cgnat", detail=f"Your router's internet address ({wan}) is shared by your internet "
+                                                        f"provider, so nobody can reach it from outside.")
+                    elif pub and wan and wan != pub:
+                        st.update(state="cgnat", detail="There's a second router between this one and the internet.")
+                    else:
+                        st.update(state="on", ip=pub or wan, detail="")
+                except Exception as e:
+                    st.update(state="norouter", detail=f"Your router said no: {e}")
+        AWAY.update(st)
+        if st["state"] == "on" and st["ip"] and app.config.get("awayIp") != st["ip"]:
+            app.config["awayIp"] = st["ip"]
+            app.save_config()
+        return dict(AWAY)
+
+
+def away_url(app):
+    if not app.config.get("away"):
+        return None
+    ip = AWAY.get("ip") if AWAY.get("state") == "on" else app.config.get("awayIp")
+    return f"https://{ip}:{AWAY_PORT}" if ip else None
+
+
+def away_off(app):
+    app.config["away"] = False
+    app.save_config()
+    if not app.config.get("awayManual"):
+        for loc in Upnp.discover((lan_addresses() or [None])[0]):
+            try:
+                u = Upnp(loc)
+                if u.load():
+                    u.remove(AWAY_PORT)
+                    break
+            except Exception:
+                continue
+    AWAY.update(state="off", detail="")
+
+
+def away_loop(app):
+    """Keep the router port open (routers forget) and notice when the home's internet address changes."""
+    while True:
+        if app.config.get("away"):
+            try:
+                away_refresh(app)
+            except Exception as e:
+                AWAY.update(state="error", detail=str(e))
+        time.sleep(1800)
+
+
+def start_https(app):
+    """The away-from-home door: HTTPS on AWAY_PORT with this PC's own certificate."""
+    import ssl
     try:
-        for ip in sorted({i[4][0] for i in socket.getaddrinfo(name, None, socket.AF_INET)}):
-            if not ip.startswith("127.") and not ip.startswith("100."):
-                out.append({"addr": ip, "kind": "Home Wi-Fi"})
+        cert, key, fp = https_cert()
+    except Exception as e:
+        AWAY.update(state="error", detail=f"Couldn't make the security certificate: {e}")
+        return None
+    app.cert_fp = fp
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.load_cert_chain(str(cert), str(key))
+    for attempt in range(30):
+        try:
+            srv = ThreadingHTTPServer(("0.0.0.0", AWAY_PORT), make_handler(app, secure=True))
+            break
+        except OSError:
+            time.sleep(0.5 if attempt < 20 else 3)
+    else:
+        return None
+    srv.socket = ctx.wrap_socket(srv.socket, server_side=True, do_handshake_on_connect=False)
+    srv.daemon_threads = True
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+def is_public(ip):
+    import ipaddress
+    try:
+        a = ipaddress.ip_address(ip)
+        return a.is_global and a not in ipaddress.ip_network("100.64.0.0/10")
+    except ValueError:
+        return False
+
+
+def lan_addresses():
+    """This PC's home-network addresses (what the phone uses at home)."""
+    import socket
+    ips = set()
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("192.168.1.1", 9))                   # no packet is sent: this just picks the main network card
+        ips.add(s.getsockname()[0])
+        s.close()
     except Exception:
         pass
-    return out
+    try:
+        for ip in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ips.add(ip[4][0])
+    except Exception:
+        pass
+    good = [ip for ip in ips if is_private(ip) and not ip.startswith("100.")]
+    return sorted(good, key=lambda ip: (not ip.startswith("192.168."), ip))
+
+
+def is_private(ip):
+    import ipaddress
+    try:
+        a = ipaddress.ip_address(ip.replace("::ffff:", ""))
+        return (a.is_private or a in ipaddress.ip_network("100.64.0.0/10")) and not a.is_loopback
+    except ValueError:
+        return False
+
+
+STARTUP_FILE = Path(os.environ.get("APPDATA", str(Path.home()))) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup" / "Music Guide (for the phone).vbs"
+
+
+def _self_cmd(*extra):
+    if FROZEN:
+        return [sys.executable, *extra]
+    py = sys.executable
+    if os.name == "nt" and py.lower().endswith("python.exe") and os.path.exists(py[:-10] + "pythonw.exe"):
+        py = py[:-10] + "pythonw.exe"
+    return [py, str(Path(__file__).resolve()), *extra]
+
+
+def startup_on():
+    return STARTUP_FILE.exists()
+
+
+def set_startup(on):
+    """Start the phone server (no window) when this PC starts, so the phone works even before the app is opened."""
+    if on:
+        cmd = " ".join(f'""{c}""' for c in _self_cmd("--background"))
+        STARTUP_FILE.parent.mkdir(parents=True, exist_ok=True)
+        STARTUP_FILE.write_text(f'CreateObject("WScript.Shell").Run "{cmd}", 0, False\r\n', encoding="utf-16")
+    else:
+        try:
+            STARTUP_FILE.unlink()
+        except OSError:
+            pass
+
+
+def firewall_fix():
+    """Let the phone reach this PC on the home network (Windows asks once: Yes/No)."""
+    if os.name != "nt":
+        return {"ok": True}
+    rule = (f'netsh advfirewall firewall delete rule name=\"Music Guide (phone)\" & netsh advfirewall firewall add rule '
+            f'name=\"Music Guide (phone)\" dir=in action=allow protocol=TCP localport={PORT},{AWAY_PORT} profile=any')
+    try:
+        subprocess.run(["powershell", "-NoProfile", "-Command",
+                        f"Start-Process cmd -ArgumentList '/c {rule}' -Verb RunAs -WindowStyle Hidden -Wait"],
+                       creationflags=NOWIN, timeout=120)
+        return {"ok": True}
+    except Exception as e:
+        return {"error": str(e)}
 
 
 def _has_pil():
@@ -1633,16 +2048,15 @@ GET_PAGE = """<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewp
 h1{margin:0 0 8px;font-size:30px}p{color:#a7a7b2;line-height:1.5;margin:0 0 26px}
 a.btn{display:block;height:58px;line-height:58px;border-radius:29px;background:#ff5c8a;color:#1d0710;font-weight:800;font-size:18px;text-decoration:none;box-shadow:0 12px 30px rgba(255,92,138,.4)}
 .box{margin-top:26px;background:rgba(255,255,255,.06);border-radius:18px;padding:16px 18px;text-align:left;color:#cfcdd6;line-height:1.6}
-.box b{color:#fff}.code{font-family:monospace;font-size:26px;letter-spacing:4px;color:#fff;font-weight:800;text-align:center;margin:6px 0 2px}
-ol{padding-left:20px;margin:6px 0 0}
+.box b{color:#fff}ol{padding-left:20px;margin:0}
 </style></head><body><div class="bg"><i class="a"></i><i class="b"></i></div>
 <div class="logo"><svg viewBox="0 0 24 24" width="46" height="46" fill="#fff"><path d="M9 17.5a3 3 0 1 1-2-2.83V5.6c0-.5.37-.93.87-1l10-1.5A1 1 0 0 1 19 4.1v11.4a3 3 0 1 1-2-2.83V8.2l-8 1.2z"/></svg></div>
 <h1>Music Guide</h1><p>Your music, anywhere.</p>
 <a class="btn" id="dl" href="{APK}" download="MusicGuide.apk">Download the app</a>
 <div class="box"><ol>
-<li>Tap <b>Download the app</b>, then open the file when it finishes. If Android asks, allow your browser to <b>install unknown apps</b>.</li>
-<li>Open <b>Music Guide</b> and connect with:<div class="code">{KEY}</div>Music PC: <b>{HOST}</b></li>
-<li>To listen away from home, install <b>Tailscale</b> from the Play Store and sign in to the same account as fractal.</li>
+<li>Tap <b>Download the app</b>, then open the file. If Android asks, allow your browser to <b>install unknown apps</b>.</li>
+<li>Open <b>Music Guide</b>. It finds <b>{PC}</b> on your Wi-Fi by itself &mdash; tap it.</li>
+<li>Click <b>Allow</b> on your PC. That's it: it works away from home too.</li>
 </ol></div>
 <script>
 if(!"{HAVE}"){const d=document.getElementById("dl");d.removeAttribute("href");d.textContent="The app file isn't on this PC yet";d.style.opacity=.5}
@@ -1650,7 +2064,7 @@ if(!/android/i.test(navigator.userAgent)){document.querySelector("p").textConten
 </script></body></html>"""
 
 
-def make_handler(app):
+def make_handler(app, secure=False):
     class H(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -1693,33 +2107,67 @@ def make_handler(app):
         def do_HEAD(self):
             self.do_GET()
 
-        def _local(self):
-            return self.client_address[0] in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+        def _proxied(self):
+            # the away-from-home link (Tailscale Funnel) hands requests over from 127.0.0.1 - never treat those as this PC
+            h = self.headers
+            return bool(h.get("Tailscale-Funnel-Request") or h.get("X-Forwarded-For") or h.get("Forwarded")
+                        or h.get("Tailscale-User-Login") or ".ts.net" in (h.get("Host") or ""))
 
-        def _key_ok(self, q):
-            """Requests from other devices need the phone code: ?k=, an X-Key header, or the mgk cookie."""
-            if self._local() or not SERVER:
-                return True
-            want = app.phone_key().replace("-", "").upper()
+        def _local(self):
+            if secure:                                   # the away-from-home door: never "this PC"
+                return False
+            if self.client_address[0] not in ("127.0.0.1", "::1", "::ffff:127.0.0.1") or self._proxied():
+                return False
+            host = (self.headers.get("Host") or "").split(":")[0].strip("[]").lower()
+            return host in ("127.0.0.1", "localhost", "::1", "")
+
+        def _lan(self):
+            """A phone on the home network (pairing and the app download only work from there)."""
+            return not secure and not self._proxied() and (self._local() or is_private(self.client_address[0]))
+
+        def _token(self, q):
             got = q.get("k") or self.headers.get("X-Key") or ""
             if not got:
                 for part in (self.headers.get("Cookie") or "").split(";"):
                     n, _, v = part.strip().partition("=")
                     if n == "mgk":
                         got = urllib.parse.unquote(v)
-            import hmac
-            return hmac.compare_digest(got.replace("-", "").upper().strip(), want)
+            return got
+
+        def _key_ok(self, q):
+            """This PC itself, or a paired phone (its own token: ?k=, an X-Key header, or the mgk cookie)."""
+            if self._local():
+                return True
+            return app.device_for(self._token(q)) is not None
 
         def _denied(self):
-            return self._send(401, json.dumps({"error": "Wrong or missing phone code"}).encode(), headers={"Cache-Control": "no-store"})
+            time.sleep(0.4)                              # slows down anyone guessing
+            return self._send(401, json.dumps({"error": "This phone isn't paired"}).encode(), headers={"Cache-Control": "no-store"})
 
         def do_GET(self):
             u = urllib.parse.urlparse(self.path)
             q = {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
             p = u.path
             if p == "/api/ping":
-                return self._json({"app": APP_NAME, "version": VERSION, "server": SERVER, "keyOk": self._key_ok(q)})
-            if not self._key_ok(q):
+                import socket
+                ok = self._key_ok(q) and not self._local()
+                return self._json({"app": APP_NAME, "version": VERSION, "name": socket.gethostname() if (self._lan() or ok) else "",
+                                   "background": BACKGROUND, "paired": ok})
+            if p == "/api/pair/status" and self._lan():
+                with PAIR_LOCK:
+                    r = PAIRS.get(q.get("id", ""))
+                    if not r or q.get("secret") != r["secret"]:
+                        return self._json({"state": "gone"})
+                    out = {"state": r["state"], "window": App.window is not None}
+                    if r["state"] == "allowed":
+                        import socket
+                        out.update(token=r["token"], name=socket.gethostname(), lan=lan_addresses(), port=PORT,
+                                   away=away_url(app), fp=getattr(app, "cert_fp", ""))
+                        PAIRS.pop(q["id"], None)
+                return self._json(out)
+            if p in ("/phone/get", "/phone/MusicGuide.apk", "/phone/apk_version") and self._lan() and not self._key_ok(q):
+                q["_lanok"] = "1"                         # the app download page works on the home network without pairing
+            elif not self._key_ok(q):
                 return self._denied()
             if p in ("/phone", "/phone/"):
                 try:
@@ -1732,11 +2180,16 @@ def make_handler(app):
                 return self._send(200, body, "text/html; charset=utf-8", hdr)
             if p == "/phone/get":                          # what the QR code opens on the phone
                 have = (PHONE_DIR / "MusicGuide.apk").exists()
-                key = app.phone_key()
-                host = (self.headers.get("Host") or "").split(":")[0]
-                html = GET_PAGE.replace("{KEY}", key).replace("{HOST}", host).replace(
-                    "{APK}", f"/phone/MusicGuide.apk?k={urllib.parse.quote(key)}" if have else "").replace("{HAVE}", "1" if have else "")
+                import socket
+                html = GET_PAGE.replace("{PC}", html_esc(socket.gethostname())).replace(
+                    "{APK}", "/phone/MusicGuide.apk" if have else "").replace("{HAVE}", "1" if have else "")
                 return self._send(200, html.encode("utf-8"), "text/html; charset=utf-8", {"Cache-Control": "no-store"})
+            if p == "/api/phone/info":                      # a paired phone refreshing its home + away addresses
+                import socket
+                return self._json({"name": socket.gethostname(), "lan": lan_addresses(), "port": PORT, "away": away_url(app),
+                                   "fp": getattr(app, "cert_fp", "")})
+            if p == "/api/away" and self._local():
+                return self._json(dict(AWAY, url=away_url(app), on=bool(app.config.get("away"))))
             if p == "/phone/apk_version":
                 try:
                     code = int((PHONE_DIR / "apk_version.txt").read_text().strip())
@@ -1753,12 +2206,22 @@ def make_handler(app):
             if p == "/api/state":
                 return self._json(app.state(self._local()))
             if p == "/api/status":
-                return self._json(app.status())
+                st = app.status()
+                st["conv"] = bool(find_ffmpeg())         # phones only ask for converted songs when the PC can convert
+                if not self._local():
+                    st.pop("pairs", None)
+                return self._json(st)
             if p == "/api/library":
                 raw, gz = app.lib.get_payload()
                 if "gzip" in (self.headers.get("Accept-Encoding") or ""):
                     return self._send(200, gz, headers={"Content-Encoding": "gzip", "Cache-Control": "no-store"})
                 return self._send(200, raw, headers={"Cache-Control": "no-store"})
+            if p.startswith("/art/playlist/"):              # /art/playlist/<id>/<version>
+                parts = p.split("/")
+                f = PL_ART_DIR / f"pl_{re.sub(r'[^A-Za-z0-9_-]', '', parts[3] if len(parts) > 3 else '')}.jpg"
+                if not f.is_file():
+                    return self._send(404, b"", headers={"Cache-Control": "no-store"})
+                return self._file(thumb(f, to_int(q.get("s"))))
             if p.startswith("/art/album/"):
                 a = app.lib.album(p.rsplit("/", 1)[1])
                 f = app.info.cached_art(a) if a else None
@@ -1797,10 +2260,18 @@ def make_handler(app):
             return self._send(404, b"not found", "text/plain")
 
         def _audio(self, tid, q):
+            log_line(f"song {tid} from {self.client_address[0]}: " + " ".join(f"{k}={v}" for k, v in q.items() if k != "k")
+                     + (" range=" + self.headers.get("Range") if self.headers.get("Range") else "")
+                     + (" converter=yes" if find_ffmpeg() else " converter=MISSING"))
             t = app.lib.track(tid)
             if not t:
-                return self._send(404, b"")
+                return self._send(404, b"", headers={"X-Error": "notinlib"})
             path = t["p"]
+            jump = 0
+            if q.get("tc") and not find_ffmpeg() and os.path.splitext(path)[1].lower() in PHONE_PLAYS:
+                if path.lower().endswith(".mp3") and float(q.get("start") or 0) > 0 and t.get("du"):
+                    jump = float(q["start"]) / t["du"]   # can't convert right now: start an MP3 about the right spot
+                q = {}                                   # the original plays on phones anyway
             if q.get("tc"):
                 return self._transcode(path, float(q.get("start") or 0), to_int(q.get("br")) or 320)
             try:
@@ -1810,7 +2281,9 @@ def make_handler(app):
             ext = os.path.splitext(path)[1].lower()
             ctype = MIME.get(ext, "application/octet-stream")
             start, end = 0, size - 1
-            rng = self.headers.get("Range")
+            if jump:
+                start = min(size - 1, int(size * min(jump, 0.999)))
+            rng = None if jump else self.headers.get("Range")
             code = 200
             if rng:
                 m = re.match(r"bytes=(\d*)-(\d*)", rng)
@@ -1853,7 +2326,7 @@ def make_handler(app):
         def _transcode(self, path, start, br=320):
             ff = find_ffmpeg()
             if not ff:
-                return self._send(415, b"", headers={"X-Error": "noffmpeg"})
+                return self._send(415, b"", headers={"X-Error": "This song's format needs converting, and the converter isn't set up on your PC - restart Music Guide with Music Guide.bat"})
             cmd = [ff, "-hide_banner", "-loglevel", "error"]
             if start > 0:
                 cmd += ["-ss", f"{start:.2f}"]
@@ -1884,17 +2357,68 @@ def make_handler(app):
         def do_POST(self):
             u = urllib.parse.urlparse(self.path)
             p = u.path
+            b = self._body()                             # always read it, even when the answer is "no"
+            if p == "/api/pair/request" and self._lan():
+                import secrets
+                with PAIR_LOCK:
+                    for k in [k for k, r in PAIRS.items() if time.time() - r["at"] > 300]:
+                        PAIRS.pop(k, None)
+                    if sum(1 for r in PAIRS.values() if r["state"] == "pending") >= 3:
+                        return self._json({"error": "Too many phones asking at once - try again in a minute"}, 429)
+                    rid, sec = secrets.token_hex(6), secrets.token_urlsafe(16)
+                    PAIRS[rid] = {"device": str(b.get("device") or "Phone")[:60], "secret": sec, "state": "pending",
+                                  "token": None, "at": time.time(), "ip": self.client_address[0]}
+                _show_window()
+                return self._json({"id": rid, "secret": sec, "window": App.window is not None})
             if not self._key_ok({k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}):
                 return self._denied()
-            b = self._body()
+            if self._local():
+                if p == "/api/pair/answer":
+                    with PAIR_LOCK:
+                        r = PAIRS.get(b.get("id", ""))
+                        if r and r["state"] == "pending":
+                            if b.get("allow"):
+                                r["token"] = app.add_device(r["device"])["token"]
+                                r["state"] = "allowed"
+                            else:
+                                r["state"] = "denied"
+                    return self._json({"ok": True})
+                if p == "/api/phone/remove":
+                    app.config["devices"] = [d for d in app.config.get("devices", []) if d.get("id") != b.get("id")]
+                    app.save_config()
+                    return self._json({"ok": True})
+                if p == "/api/phone/rename":
+                    for d in app.config.get("devices", []):
+                        if d.get("id") == b.get("id"):
+                            d["name"] = str(b.get("name") or d["name"])[:60]
+                    app.save_config()
+                    return self._json({"ok": True})
+                if p == "/api/away/on":
+                    app.config["away"] = True
+                    if "manual" in b:
+                        app.config["awayManual"] = bool(b["manual"])
+                    app.save_config()
+                    if not getattr(app, "cert_fp", ""):
+                        return self._json({"state": "error", "detail": AWAY.get("detail") or "The secure connection isn't running."})
+                    return self._json(dict(away_refresh(app), url=away_url(app)))
+                if p == "/api/away/off":
+                    away_off(app)
+                    return self._json({"ok": True})
+                if p == "/api/phone/startup":
+                    set_startup(bool(b.get("on")))
+                    return self._json({"ok": True, "on": startup_on()})
+                if p == "/api/phone/keep":
+                    app.config["keepForPhone"] = bool(b.get("on"))
+                    app.save_config()
+                    return self._json({"ok": True})
+                if p == "/api/phone/firewall":
+                    return self._json(firewall_fix())
+                if p == "/api/quit":                     # the app window taking over from the background copy
+                    threading.Thread(target=lambda: (time.sleep(0.3), os._exit(0)), daemon=True).start()
+                    return self._json({"ok": True})
             if not self._local() and p in ("/api/pick_folder", "/api/reveal", "/api/vlc", "/api/show", "/api/fullscreen",
                                             "/api/library/add", "/api/library/remove", "/api/set_cover"):
                 return self._json({"error": "Do that on the music PC itself"}, 403)
-            if p == "/api/phone/newkey":
-                if not self._local():
-                    return self._json({"error": "Only on the music PC"}, 403)
-                app.config.pop("phone_key", None)
-                return self._json({"key": app.phone_key()})
             if p == "/api/library/add":
                 return self._json(app.add_library(b.get("path"), b.get("name", "")))
             if p == "/api/library/remove":
@@ -1922,8 +2446,16 @@ def make_handler(app):
                         app.config[k] = b[k]
                 app.save_config()
                 return self._json({"ok": True})
+            if p == "/api/playlist_picture":
+                return self._json(app.playlist_picture(b.get("id", ""), b.get("data", "")))
             if p == "/api/user":
                 with app.ulock:
+                    if isinstance(b.get("playlists"), list):  # a device that hasn't heard about a new playlist picture yet keeps it
+                        old = {x.get("id"): x.get("img") for x in app.user.get("playlists", []) if x.get("img")}
+                        for x in b["playlists"]:
+                            if isinstance(x, dict) and not x.get("img") and old.get(x.get("id")) \
+                                    and (PL_ART_DIR / f"pl_{x.get('id')}.jpg").is_file():
+                                x["img"] = old[x["id"]]
                     for k in ("playlists", "pins", "player"):
                         if k in b:
                             app.user[k] = b[k]
@@ -1999,29 +2531,65 @@ def _show_window():
         pass
 
 
-def _already_running():
+def _ping_local():
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{PORT}/api/ping", timeout=1.5) as r:
             info = json.loads(r.read())
-            if info.get("app") == APP_NAME and not info.get("server"):
-                req = urllib.request.Request(f"http://127.0.0.1:{PORT}/api/show", data=b"{}", method="POST")
-                urllib.request.urlopen(req, timeout=2).read()
-                return True
+            return info if info.get("app") == APP_NAME else None
     except Exception:
-        pass
-    return False
+        return None
+
+
+def _post_local(path):
+    try:
+        req = urllib.request.Request(f"http://127.0.0.1:{PORT}{path}", data=b"{}", method="POST")
+        urllib.request.urlopen(req, timeout=2).read()
+        return True
+    except Exception:
+        return False
+
+
+def _already_running():
+    """Another copy with a window: bring it forward. The no-window copy kept for the phone: ask it to step aside."""
+    info = _ping_local()
+    if not info:
+        return False
+    if info.get("background") or info.get("version") != VERSION:     # older copy still running: this one takes over
+        _post_local("/api/quit")
+        for _ in range(40):
+            time.sleep(0.15)
+            if not _ping_local():
+                break
+        return False
+    return _post_local("/api/show")
+
+
+def _bind(app, tries=40):
+    """Listen on the home network too (so the phone can connect); fall back to this PC only."""
+    for attempt in range(tries):
+        for host in ("0.0.0.0", "127.0.0.1"):
+            try:
+                return ThreadingHTTPServer((host, PORT), make_handler(app))
+            except OSError:
+                continue
+        time.sleep(0.5 if attempt < 30 else 5)
+    return ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
 
 
 def main():
-    if "--replace" not in sys.argv and not SERVER and _already_running():
+    if BACKGROUND:
+        return run_background()
+    if "--replace" not in sys.argv and _already_running():
         return
     app = App()
-    if SERVER:
-        return run_server(app)
+    server = _bind(app, tries=8)
+    start_away(app)
+    threading.Thread(target=ensure_ffmpeg, daemon=True).start()
     try:
-        server = ThreadingHTTPServer(("127.0.0.1", PORT), make_handler(app))
-    except OSError:
-        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
+        import mutagen
+        log_line(f"Tag reader ready (mutagen {mutagen.version_string})")
+    except Exception as e:
+        log_line(f"Tag reader MISSING: {e}")
     server.daemon_threads = True
     port = server.server_address[1]
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -2057,29 +2625,45 @@ def main():
         app.info.save()
     except Exception:
         pass
-
-
-def run_server(app):
-    """Music server for the phone app: listens on every network (home Wi-Fi and Tailscale) on port 48721.
-    Other devices need the phone code; this PC itself doesn't. Open http://localhost:48721/ here to set it up."""
-    log = DATA_DIR / "server.log"
-    if sys.stdout is None or "pythonw" in sys.executable.lower():
+    # window closed: keep serving paired phones with a copy that has no window
+    if app.config.get("keepForPhone", True) and app.config.get("devices"):
         try:
+            server.server_close()
+            kw = {"creationflags": 0x00000008 | 0x00000200} if os.name == "nt" else {"start_new_session": True}
+            subprocess.Popen(_self_cmd("--background"), close_fds=True, **kw)
+        except Exception:
+            pass
+    os._exit(0)
+
+
+def start_away(app):
+    start_https(app)
+    threading.Thread(target=away_loop, args=(app,), daemon=True).start()
+
+
+def run_background():
+    """No window: serves the phone app (home Wi-Fi and the away-from-home link). Started when the window closes,
+    or when Windows starts if that's switched on. Opening the app takes over from it."""
+    if _ping_local():
+        return                                           # the app (or another background copy) is already serving
+    log = DATA_DIR / "phone.log"
+    if sys.stdout is None or "pythonw" in sys.executable.lower() or FROZEN:
+        try:
+            DATA_DIR.mkdir(parents=True, exist_ok=True)
             sys.stdout = sys.stderr = open(log, "a", encoding="utf-8", buffering=1)
         except OSError:
             pass
-    app.phone_key()
-    for attempt in range(30):                            # at startup the network can take a moment
-        try:
-            server = ThreadingHTTPServer(("0.0.0.0", PORT), make_handler(app))
-            break
-        except OSError as e:
-            print(time.strftime("%Y-%m-%d %H:%M:%S"), "port busy, retrying:", e)
-            time.sleep(10)
-    else:
-        return
+    app = App()
+    server = _bind(app)
     server.daemon_threads = True
-    print(time.strftime("%Y-%m-%d %H:%M:%S"), f"Music Guide server {VERSION} on port {PORT}; phone code {app.phone_key()}")
+    start_away(app)
+    threading.Thread(target=ensure_ffmpeg, daemon=True).start()
+    try:
+        import mutagen
+        log_line(f"Tag reader ready (mutagen {mutagen.version_string})")
+    except Exception as e:
+        log_line(f"Tag reader MISSING: {e}")
+    print(time.strftime("%Y-%m-%d %H:%M:%S"), f"Music Guide {VERSION} serving the phone on port {server.server_address[1]}")
     if app.config["libraries"]:
         app.lib.scan()
 
@@ -2091,8 +2675,6 @@ def run_server(app):
             except Exception:
                 pass
     threading.Thread(target=rescan_loop, daemon=True).start()
-    if "--open" in sys.argv:
-        webbrowser.open(f"http://localhost:{PORT}/")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

@@ -9,31 +9,6 @@ permissions:
   contents: write
 
 jobs:
-  windows:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Install build tools
-        run: |
-          python -m pip install --upgrade pip
-          pip install pyinstaller pywebview mutagen pillow certifi
-      - name: Stamp version from tag
-        shell: pwsh
-        run: |
-          $tag = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "v0.0.0-dev" }
-          $ver = $tag.TrimStart("v","V")
-          (Get-Content music_guide.py -Raw) -creplace '(?m)^VERSION = "[^"]*"', "VERSION = `"$ver`"" | Set-Content music_guide.py -NoNewline
-          echo "TAG=$tag" >> $env:GITHUB_ENV
-      - name: Build MusicGuide.exe
-        run: pyinstaller --noconfirm --onefile --windowed --name MusicGuide --icon MusicGuide.ico --add-data "music_ui.html;." --add-data "phone_ui.html;." --add-data "MusicGuide.ico;." --collect-all webview --collect-submodules mutagen --collect-data certifi --hidden-import certifi music_guide.py
-      - uses: actions/upload-artifact@v4
-        with:
-          name: exe
-          path: dist/MusicGuide.exe
-
   android:
     runs-on: ubuntu-latest
     steps:
@@ -49,25 +24,44 @@ jobs:
         run: |
           tag="$GITHUB_REF_NAME"; [ "$GITHUB_REF_TYPE" = "tag" ] || tag="v0.0.0"
           bash android/build.sh "${tag#v}"
-      - name: Make the server folder for fractal
-        run: |
-          d="Music Guide Server"
-          mkdir -p "$d/phone"
-          cp music_guide.py music_ui.html phone_ui.html MusicGuide.ico "$d/"
-          cp server/* "$d/"
-          cp android/build/MusicGuide.apk android/build/apk_version.txt "$d/phone/"
-          tag="$GITHUB_REF_NAME"; [ "$GITHUB_REF_TYPE" = "tag" ] || tag="v0.0.0"
-          sed -i "s/^VERSION = \"[^\"]*\"/VERSION = \"${tag#v}\"/" "$d/music_guide.py"
-          zip -qr MusicGuide-Server.zip "$d"
       - uses: actions/upload-artifact@v4
         with:
-          name: android
+          name: phone
           path: |
             android/build/MusicGuide.apk
-            MusicGuide-Server.zip
+            android/build/apk_version.txt
+
+  windows:
+    needs: android
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: phone
+          path: phone
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install build tools
+        run: |
+          python -m pip install --upgrade pip
+          pip install pyinstaller pywebview mutagen pillow certifi cryptography imageio-ffmpeg
+      - name: Stamp version from tag
+        shell: pwsh
+        run: |
+          $tag = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "v0.0.0-dev" }
+          $ver = $tag.TrimStart("v","V")
+          (Get-Content music_guide.py -Raw) -creplace '(?m)^VERSION = "[^"]*"', "VERSION = `"$ver`"" | Set-Content music_guide.py -NoNewline
+      - name: Build MusicGuide.exe (the phone app is inside it, for the QR code download)
+        run: pyinstaller --noconfirm --onefile --windowed --name MusicGuide --icon MusicGuide.ico --add-data "music_ui.html;." --add-data "phone_ui.html;." --add-data "MusicGuide.ico;." --add-data "phone;phone" --collect-all webview --collect-submodules mutagen --collect-data certifi --hidden-import certifi --hidden-import cryptography --collect-all imageio_ffmpeg music_guide.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: exe
+          path: dist/MusicGuide.exe
 
   release:
-    needs: [windows, android]
+    needs: [android, windows]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     steps:
@@ -78,6 +72,5 @@ jobs:
         with:
           files: |
             MusicGuide.exe
-            android/build/MusicGuide.apk
-            MusicGuide-Server.zip
+            MusicGuide.apk
           generate_release_notes: true

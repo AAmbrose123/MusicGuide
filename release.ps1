@@ -1,5 +1,5 @@
 # Put Music Guide on GitHub and publish a new version.
-# GitHub then builds MusicGuide.exe, the phone app (MusicGuide.apk) and MusicGuide-Server.zip for fractal.
+# GitHub then builds MusicGuide.exe (with the phone app inside, for the QR code) and MusicGuide.apk.
 $ErrorActionPreference = "Continue"
 Set-Location $PSScriptRoot
 $Owner = "AAmbrose123"

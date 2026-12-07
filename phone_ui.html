@@ -205,7 +205,8 @@ body.paused .vinyl.turn{animation-play-state:paused}
 .update span{flex:1}
 .spin{width:22px;height:22px;border-radius:50%;border:2.5px solid currentColor;border-right-color:transparent;animation:spin .8s linear infinite;display:inline-block}
 @keyframes spin{to{transform:rotate(360deg)}}
-.offline{position:fixed;top:calc(var(--safe-t) + 8px);left:50%;transform:translateX(-50%);z-index:70;background:#3a1d25;color:#ffb3c4;padding:8px 14px;border-radius:12px;font-weight:650;font-size:13px;display:none}
+.offline{position:fixed;bottom:calc(var(--tab) + 22px + var(--safe-b));left:10px;right:10px;z-index:18;background:rgba(58,29,37,.95);backdrop-filter:blur(20px);color:#ffb3c4;padding:12px 16px;border-radius:16px;font-weight:650;font-size:13.5px;display:none;text-align:center}
+#mini.on~.offline,body:has(#mini.on) .offline{bottom:calc(var(--tab) + var(--mini) + 28px + var(--safe-b))}
 .offline.on{display:block}
 </style>
 </head>
@@ -238,6 +239,9 @@ const I={
   more:sv('<circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/>',1),
   back:sv('<path d="M15 18 9 12l6-6"/>'),
   down:sv('<path d="m6 9 6 6 6-6"/>'),
+  dl:sv('<path d="M12 3v12M7 10l5 5 5-5M5 21h14"/>'),
+  dlok:sv('<circle cx="12" cy="12" r="10"/><path d="m8 12 3 3 5-6"/>',0),
+  wifi:sv('<path d="M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0M2 9a15 15 0 0 1 20 0"/><circle cx="12" cy="19.5" r="1"/>'),
   x:sv('<path d="M6 6l12 12M18 6 6 18"/>'),
   album:sv('<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/>'),
   disc:sv('<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2"/><path d="M12 3a9 9 0 0 1 9 9"/>'),
@@ -247,6 +251,7 @@ const I={
   gear:sv('<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/>'),
   next2:sv('<path d="M5 12h12M13 6l6 6-6 6"/>'),
   trash:sv('<path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/>'),
+  image:sv('<rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m21 15-4.5-4.5L5 21"/>'),
   edit:sv('<path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>'),
   note:'<svg viewBox="0 0 24 24" fill="currentColor" style="width:40%;height:40%;opacity:.55"><path d="M9 17.5a3 3 0 1 1-2-2.83V5.6c0-.5.37-.93.87-1l10-1.5A1 1 0 0 1 19 4.1v11.4a3 3 0 1 1-2-2.83V8.2l-8 1.2z"/></svg>',
 };
@@ -259,11 +264,13 @@ const initials=s=>{const w=String(s||"?").replace(/^the\s+/i,"").split(/[\s\-_/]
 const fold=s=>String(s||"").normalize("NFD").replace(/[̀-ͯ]/g,"").toLowerCase();
 const plural=(n,w)=>`${n.toLocaleString()} ${w}${n===1?"":"s"}`;
 const N=window.Native||null;                      // the Android app's native player (absent in a browser)
+const OFFLINE=location.protocol==="file:";        // the saved copy the app shows with no connection: downloads only
 const KEY=(()=>{const m=document.cookie.match(/(?:^|;\s*)mgk=([^;]+)/);let k=new URLSearchParams(location.search).get("k")||(m?decodeURIComponent(m[1]):"");
   try{if(k)localStorage.setItem("mgk",k);else k=localStorage.getItem("mgk")||""}catch(e){}return k})();
 const kq=()=>KEY?"k="+encodeURIComponent(KEY):"";
 function vib(ms){try{N?N.vibrate(ms||10):navigator.vibrate&&navigator.vibrate(ms||10)}catch(e){}}
 async function api(path,body){
+  if(OFFLINE)throw new Error("offline");
   const r=await fetch(path+(path.includes("?")?"&":"?")+kq(),body===undefined?{cache:"no-store"}:{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
   if(r.status===401){if(N)N.forget();throw new Error("key")}
   return r.json();
@@ -273,9 +280,19 @@ function toast(msg,action,fn,ms=2800){
   if(action){const b=document.createElement("button");b.textContent=action;b.onclick=()=>{fn();t.remove()};t.appendChild(b)}
   $("#toasts").appendChild(t);setTimeout(()=>t.remove(),ms);
 }
-const artURL=(id,s)=>`/art/album/${id}?s=${s}&v=${S.artRev}`;
+const artURL=(id,s)=>OFFLINE?(DL.art(id)||"data:,"):`/art/album/${id}?s=${s}&v=${S.artRev}`;
 function artAlbum(id,size,title){return `<div class="art" style="--h:${hue(id)}"><span>${esc(initials(title))}</span><img loading="lazy" decoding="async" src="${artURL(id,size)}" onerror="this.classList.add('miss')" alt=""></div>`}
-function artArtist(id,size,name){return `<div class="art" style="--h:${hue(id)}"><span>${esc(initials(name))}</span><img loading="lazy" src="/art/artist/${id}?s=${size}&v=${S.artRev}" onerror="this.classList.add('miss')" alt=""></div>`}
+function artArtist(id,size,name){return `<div class="art" style="--h:${hue(id)}"><span>${esc(initials(name))}</span>${OFFLINE?"":`<img loading="lazy" src="/art/artist/${id}?s=${size}&v=${S.artRev}" onerror="this.classList.add('miss')" alt="">`}</div>`}
+
+/* downloads (kept on the phone by the app) */
+const DL={done:{},queue:[],current:null,pct:0,bytes:0,arts:{},
+  load(){if(!N)return;try{const d=JSON.parse(N.downloads());this.done=d.done||{};this.queue=d.queue||[];this.current=d.current;this.pct=d.pct||0;this.bytes=d.bytes||0;this.wait=d.waitingForWifi;this.error=d.error;this.free=d.free}catch(e){}},
+  has(id){return id in this.done},
+  pending(id){return this.current===id||this.queue.includes(id)},
+  art(al){if(!N)return"";if(!(al in this.arts))this.arts[al]=N.localArt(al);return this.arts[al]},
+  count(ids){let n=0;for(const i of ids)if(this.has(i))n++;return n},
+};
+DL.load();
 
 /* ============================================================ state & library */
 const S={T:{},A:{},R:{},tracks:[],albums:[],artists:[],rev:0,artRev:0,tab:"albums",q:"",sort:"artist",user:{playlists:[],pins:{tracks:[],albums:[],artists:[]}},pages:[],
@@ -285,35 +302,57 @@ const namedFirst=l=>l.filter(a=>!unnamed(a)).concat(l.filter(unnamed));
 const isSingle=a=>a.k==="single"||a.k==="ep";
 const kindLabel=a=>({single:"Single",ep:"EP"})[a.k]||"Album";
 const isPinned=(k,id)=>S.user.pins[k].includes(id);
-async function loadLib(){
+let libFix=0;
+async function loadLib(force){
   let d=null;
-  if(N){try{const c=N.cacheGet("library");if(c){const j=JSON.parse(c);const st=await api("/api/status").catch(()=>null);if(!st||st.rev===j.rev)d=j}}catch(e){}}
+  if(OFFLINE){d=JSON.parse(N.cacheGet("library")||"null");if(!d)throw new Error("nocache");
+    const keep=new Set(d.tracks.filter(t=>DL.has(t.id)).map(t=>t.id));    // only what's on the phone
+    d.tracks=d.tracks.filter(t=>keep.has(t.id));
+    d.albums=d.albums.map(a=>Object.assign({},a,{tracks:a.tracks.filter(i=>keep.has(i))})).filter(a=>a.tracks.length);
+    d.artists=d.artists.map(r=>Object.assign({},r,{tracks:r.tracks.filter(i=>keep.has(i))})).filter(r=>r.tracks.length);}
+  if(N&&!d&&!force){try{const c=N.cacheGet("library");if(c){const j=JSON.parse(c);const st=await api("/api/status").catch(()=>null);if(!st||st.rev===j.rev)d=j}}catch(e){}}
   if(!d){d=await api("/api/library");if(N)try{N.cachePut("library",JSON.stringify(d))}catch(e){}}
   S.rev=d.rev;S.tracks=d.tracks;S.albums=d.albums;S.artists=d.artists;S.T={};S.A={};S.R={};
   for(const t of d.tracks)S.T[t.id]=t;for(const a of d.albums)S.A[a.id]=a;for(const a of d.artists)S.R[a.id]=a;
   buildIndex();
+  if(N&&!OFFLINE&&N.prefetchArt)setTimeout(()=>{try{if(!N.isMetered())N.prefetchArt(JSON.stringify(       // covers + photos ahead of time, on Wi-Fi
+    S.albums.map(a=>`/art/album/${a.id}?s=300`).concat(S.artists.map(r=>`/art/artist/${r.id}?s=300`))))}catch(e){}},3000);
 }
 async function boot(){
+  if(OFFLINE)return bootOffline();
   try{
     const st=await api("/api/state");S.user=st.user;S.user.pins=Object.assign({tracks:[],albums:[],artists:[]},S.user.pins||{});S.ffmpeg=st.ffmpeg;S.version=st.version;S.artRev=st.status.art;
     await loadLib();
   }catch(e){
-    $("#home").innerHTML=`<div class="empty">${I.album}<h3>Can't reach your music PC</h3><p>Check that fractal is on and Tailscale is connected on this phone.</p><br><button class="btn acc" onclick="location.reload()">Try again</button>${N?`<br><br><button class="btn" onclick="Native.forget()">Change server</button>`:""}</div>`;
+    if(N){N.retry();return}
+    $("#home").innerHTML=`<div class="empty">${I.album}<h3>Can't reach your music PC</h3><p>Check that your PC is on with Music Guide running.</p><br><button class="btn acc" onclick="location.reload()">Try again</button></div>`;
     return;
   }
   drawTabs();render(true);P.restore();poll();checkUpdate();
+  if(N){try{N.cachePut("user",JSON.stringify(S.user))}catch(e){}
+    fetch("/phone",{cache:"no-store"}).then(r=>r.ok?r.text():null).then(t=>{if(t&&t.length>5000)N.saveOfflinePage(t)}).catch(()=>{})}
 }
+async function bootOffline(){
+  try{S.user=JSON.parse(N.cacheGet("user")||"null")||S.user;S.user.pins=Object.assign({tracks:[],albums:[],artists:[]},S.user.pins||{});await loadLib()}
+  catch(e){S.tracks=[];S.albums=[];S.artists=[];buildIndex()}
+  const o=$("#offline");o.innerHTML=`No connection — playing what's downloaded <button onclick="Native.recheck()" style="margin-left:8px;color:#fff;font-weight:800;text-decoration:underline">Retry</button>`;o.classList.add("on");
+  drawTabs();render(true);P.restore();
+}
+window.onNetwork=()=>{if(OFFLINE)N.recheck();else poll()};
+window.onRecheck=ok=>{if(ok)N.retry();else toast("Still can't reach your PC")};
 let pollT;
 async function poll(){
   clearTimeout(pollT);
   try{
-    const s=await api("/api/status");$("#offline").classList.remove("on");
+    const s=await api("/api/status");$("#offline").classList.remove("on");S.conv=s.conv;
     if(s.rev!==S.rev){await loadLib();if(!S.pages.length)render()}
     if(s.art!==S.artRev){S.artRev=s.art;document.querySelectorAll(".art img.miss").forEach(i=>{i.classList.remove("miss");i.src=i.src.replace(/&v=\d+/,"&v="+S.artRev)})}
     pollT=setTimeout(poll,s.queue?2000:15000);
   }catch(e){if(e.message!=="key")$("#offline").classList.add("on");pollT=setTimeout(poll,8000)}
 }
-let saveT;function saveUser(){clearTimeout(saveT);saveT=setTimeout(()=>api("/api/user",{playlists:S.user.playlists,pins:S.user.pins}).catch(()=>toast("Couldn't save — no connection")),300)}
+let saveT;function saveUser(){if(N)try{N.cachePut("user",JSON.stringify(S.user))}catch(e){}
+  if(OFFLINE){toast("Saved on this phone only — changes need a connection to reach your PC");return}
+  clearTimeout(saveT);saveT=setTimeout(()=>api("/api/user",{playlists:S.user.playlists,pins:S.user.pins}).catch(()=>toast("Couldn't save — no connection")),300)}
 function togglePin(k,id){const a=S.user.pins[k],i=a.indexOf(id);if(i>=0)a.splice(i,1);else a.unshift(id);saveUser();vib(15);toast(i<0?"Pinned":"Unpinned");return i<0}
 
 /* search index (same as the PC app) */
@@ -357,20 +396,20 @@ function render(anim){
   if(S.tab==="albums"||S.tab==="singles")moreCards();
   bindList(h);
 }
-function card(a,i){return `<div class="card" data-al="${a.id}" style="--i:${i}"><div class="cv">${artAlbum(a.id,300,a.t)}${isPinned("albums",a.id)?`<i class="pin">${I.pinf}</i>`:""}</div><b>${esc(a.t)}</b><small>${esc(a.a)}${a.y?" · "+a.y:""}</small></div>`}
+function card(a,i){const dn=N&&!OFFLINE&&DL.count(a.tracks)===a.tracks.length;return `<div class="card" data-al="${a.id}" style="--i:${i}"><div class="cv">${artAlbum(a.id,300,a.t)}${isPinned("albums",a.id)?`<i class="pin">${I.pinf}</i>`:""}${dn?`<i class="pin" style="left:auto;right:8px;color:#4ade80">${I.dl}</i>`:""}</div><b>${esc(a.t)}</b><small>${esc(a.a)}${a.y?" · "+a.y:""}</small></div>`}
 function artistCard(r,i){return `<div class="card round" data-ar="${r.id}" style="--i:${i}"><div class="cv">${artArtist(r.id,300,r.name)}</div><b>${esc(r.name)}</b><small>Artist</small></div>`}
 function sortAlbums(l){const c=(a,b)=>fold(a).localeCompare(fold(b)),art=a=>a.a.replace(/^the\s+/i,"");
   if(S.sort==="title")l.sort((a,b)=>c(a.t,b.t));else if(S.sort==="year")l.sort((a,b)=>(b.y||0)-(a.y||0));else if(S.sort==="added")l.sort((a,b)=>b.m-a.m);
   else l.sort((a,b)=>c(art(a),art(b))||(a.y||0)-(b.y||0));return namedFirst(l)}
 function albumsView(){
-  const sing=S.tab==="singles";listNow=sortAlbums(S.albums.filter(a=>isSingle(a)===sing));shown=0;
+  const sing=S.tab==="singles";listNow=sortAlbums(S.albums.filter(a=>isSingle(a)===sing&&(!S.dlOnly||DL.count(a.tracks))));shown=0;
   return `<div class="head"><h1>${sing?"Singles":"Albums"}<span class="cnt">${listNow.length.toLocaleString()}</span></h1><button class="ib" data-act="settings">${I.gear}</button></div>
-    <div class="chips">${[["artist","Artist"],["title","Title"],["year","Newest"],["added","Recently added"]].map(([k,l])=>`<button class="chip${S.sort===k?" on":""}" data-sort="${k}">${l}</button>`).join("")}</div>
-    ${listNow.length?`<div class="grid" id="grid"></div><div class="more" id="moremark"></div>`:`<div class="empty">${I.album}<h3>Nothing here yet</h3><p>Add your music folder on fractal: open Music Guide there.</p></div>`}`;
+    <div class="chips">${N&&!OFFLINE?`<button class="chip${S.dlOnly?" on":""}" data-act="dlonly">${I.dl.replace("<svg",'<svg style="width:15px;height:15px;display:inline;vertical-align:-3px;margin-right:4px"')}Downloaded</button>`:""}${[["artist","Artist"],["title","Title"],["year","Newest"],["added","Recently added"]].map(([k,l])=>`<button class="chip${S.sort===k?" on":""}" data-sort="${k}">${l}</button>`).join("")}</div>
+    ${listNow.length?`<div class="grid" id="grid"></div><div class="more" id="moremark"></div>`:`<div class="empty">${I.album}<h3>${OFFLINE||S.dlOnly?"Nothing downloaded here yet":"Nothing here yet"}</h3><p>${OFFLINE||S.dlOnly?"When you're connected, open an album or playlist and tap the download button.":"Add your music folder in Music Guide on your PC."}</p></div>`}`;
 }
 function moreCards(){const g=$("#grid");if(!g)return;const n=Math.min(listNow.length,shown+48);let h="";for(let i=shown;i<n;i++)h+=card(listNow[i],i-shown);g.insertAdjacentHTML("beforeend",h);shown=n}
 $("#home").addEventListener("scroll",()=>{const h=$("#home");if(h.scrollTop+h.clientHeight>h.scrollHeight-900&&shown<listNow.length)moreCards()},{passive:true});
-function plCover(pl,s){const als=[];for(const id of pl.tracks){const t=S.T[id];if(t&&!als.includes(t.al))als.push(t.al);if(als.length>=4)break}
+function plCover(pl,s){if(pl.img&&!OFFLINE)return `<div class="art" style="--h:${hue(pl.id)}">${I.note}<img src="/art/playlist/${pl.id}/${pl.img}?s=${s>300?600:300}" onerror="this.classList.add('miss')" alt=""></div>`;const als=[];for(const id of pl.tracks){const t=S.T[id];if(t&&!als.includes(t.al))als.push(t.al);if(als.length>=4)break}
   if(!als.length)return `<div class="art" style="--h:${hue(pl.id)}">${I.note}</div>`;if(als.length<4)return artAlbum(als[0],s,"");
   return `<div style="position:absolute;inset:0;display:grid;grid-template-columns:1fr 1fr">${als.map(a=>`<div style="position:relative">${artAlbum(a,s/2,"")}</div>`).join("")}</div>`}
 function playlistsView(){
@@ -382,7 +421,7 @@ function playlistsView(){
 function pinnedView(){
   const p=S.user.pins,al=namedFirst(p.albums.map(i=>S.A[i]).filter(Boolean)),ar=p.artists.map(i=>S.R[i]).filter(Boolean),tr=p.tracks.filter(i=>S.T[i]);
   if(!al.length&&!ar.length&&!tr.length)return `<div class="head"><h1>Pinned</h1></div><div class="empty">${I.pin}<h3>Pin the music you love</h3><p>Hold your finger on a song or album, then tap Pin.</p></div>`;
-  let h=`<div class="head"><h1>Pinned</h1>${tr.length?`<button class="ib" data-act="shufpins" style="color:var(--acc)">${I.shuffle}</button>`:""}</div>`;
+  let h=`<div class="head"><h1>Pinned</h1>${tr.length&&N&&!OFFLINE?`<button class="ib" data-act="dlpins" title="Download pinned songs" style="margin-right:2px">${I.dl}</button>`:""}${tr.length?`<button class="ib" data-act="shufpins" style="color:var(--acc)">${I.shuffle}</button>`:""}</div>`;
   if(tr.length)h+=`<div class="sec">Songs <small>${tr.length}</small></div>`+rows(tr,"pins",true);
   if(al.length)h+=`<div class="sec">Albums <small>${al.length}</small></div><div class="grid">${al.map(card).join("")}</div>`;
   if(ar.length)h+=`<div class="sec">Artists <small>${ar.length}</small></div><div class="grid">${ar.map(artistCard).join("")}</div>`;
@@ -395,20 +434,23 @@ function searchView(){
 function searchResults(){
   if(!S.q.trim())return `<div class="empty" style="padding-top:30px">${I.search}<p>Type to search your music.</p></div>`;
   let res=runSearch(S.q,false),fz=false;if(!res.length){res=runSearch(S.q,true);fz=true}
-  const ar=[],al=[],tr=[];for(const [,x] of res){if(x.name!==undefined){if(ar.length<8)ar.push(x)}else if(x.tracks){if(al.length<16)al.push(x)}else if(tr.length<80)tr.push(x)}
+  const ar=[],al=[];let tr=[];for(const [,x] of res){if(x.name!==undefined){if(ar.length<8)ar.push(x)}else if(x.tracks){if(al.length<16)al.push(x)}else if(tr.length<80)tr.push(x)}
+  {const arIds=new Set(ar.map(a=>a.id)),alIds=new Set(al.map(a=>a.id));   // songs already shown through their artist or album
+   const rest=tr.filter(t=>!alIds.has(t.al)&&!arIds.has(t.aid)&&!arIds.has((S.A[t.al]||{}).aid));if(ar.length||al.length)tr=rest}
   S.searchIds=tr.map(t=>t.id);
   if(!ar.length&&!al.length&&!tr.length)return `<div class="empty">${I.search}<h3>No matches</h3></div>`;
   let h=fz?`<div class="info" style="color:var(--mute);margin:0 4px 6px">Showing close spellings</div>`:"";
-  if(tr.length)h+=`<div class="sec">Songs</div>`+rows(S.searchIds.slice(0,8),"search",true);
+  const alb=namedFirst(al.filter(a=>!isSingle(a))),sgl=namedFirst(al.filter(isSingle));
   if(ar.length)h+=`<div class="sec">Artists</div><div class="grid">${ar.map(artistCard).join("")}</div>`;
-  if(al.length)h+=`<div class="sec">Albums &amp; singles</div><div class="grid">${namedFirst(al).map(card).join("")}</div>`;
-  if(tr.length>8)h+=`<div class="sec">More songs</div>`+rows(S.searchIds.slice(8),"search",true,8);
+  if(alb.length)h+=`<div class="sec">Albums</div><div class="grid">${alb.map(card).join("")}</div>`;
+  if(sgl.length)h+=`<div class="sec">Singles &amp; EPs</div><div class="grid">${sgl.map(card).join("")}</div>`;
+  if(tr.length)h+=`<div class="sec">Songs</div>`+rows(S.searchIds,"search",true);
   return h;
 }
 function rows(ids,list,cover,offset=0){
   return ids.map((id,i)=>{const t=S.T[id];if(!t)return"";const al=S.A[t.al]||{},on=P.curId()===id;
     return `<div class="tr${on?" on":""}" data-t="${id}" data-i="${i+offset}" data-list="${list}">${cover?`<div class="mini">${artAlbum(t.al,96,al.t)}</div>`:`<span class="no">${t.n||i+1}</span>`}
-      <div class="tx"><b>${esc(t.t)}</b><small>${esc(t.a)}${cover&&al.t?" · "+esc(al.t):""}</small></div>${isPinned("tracks",id)?`<span class="pinned">${I.pinf}</span>`:""}<span class="du">${fmt(t.du)}</span><button class="mo" data-more>${I.more}</button></div>`}).join("");
+      <div class="tx"><b>${esc(t.t)}</b><small>${N&&DL.has(id)&&!OFFLINE?`<span style="color:#4ade80">↓ </span>`:""}${esc(t.a)}${cover&&al.t?" · "+esc(al.t):""}</small></div>${isPinned("tracks",id)?`<span class="pinned">${I.pinf}</span>`:""}<span class="du">${fmt(t.du)}</span><button class="mo" data-more>${I.more}</button></div>`}).join("");
 }
 function listIds(list){
   if(list==="search")return S.searchIds||[];if(list==="pins")return S.user.pins.tracks.filter(i=>S.T[i]);
@@ -431,6 +473,8 @@ function bindList(root){
 }
 function act(k){
   if(k==="settings")settings();else if(k==="newpl")newPlaylist();
+  else if(k==="dlonly"){S.dlOnly=!S.dlOnly;render()}
+  else if(k==="dlpins")toggleDownload(S.user.pins.tracks.filter(i=>S.T[i]),"pinned songs");
   else if(k==="shufpins")P.play(S.user.pins.tracks.filter(i=>S.T[i]),-1,true);
 }
 
@@ -454,7 +498,7 @@ function albumPage(id){
   return `<div class="hero"><div class="big">${artAlbum(id,600,a.t)}</div><div class="kind">${kindLabel(a)}</div><h1>${esc(a.t)}</h1>
     <div class="meta">${a.aid?`<a data-go="artist:${a.aid}">${esc(a.a)}</a>`:esc(a.a)}${a.y?" · "+a.y:""} · ${plural(a.tracks.length,"song")}, ${fmtLong(a.du)}</div></div>
     <div class="acts"><button class="btn acc" data-pa="play">${I.play}Play</button><button class="btn" data-pa="shuf">${I.shuffle}Shuffle</button>
-    <button class="btn round${pn?" on":""}" data-pa="pin">${pn?I.pinf:I.pin}</button><button class="btn round" data-pa="more">${I.more}</button></div>${tl}`;
+    <button class="btn round${pn?" on":""}" data-pa="pin">${pn?I.pinf:I.pin}</button>${dlBtn(a.tracks)}<button class="btn round" data-pa="more">${I.more}</button></div>${tl}`;
 }
 function artistTracks(id){const r=S.R[id];if(!r)return[];const own=[];r.albums.map(a=>S.A[a]).filter(Boolean).sort((a,b)=>(a.y||0)-(b.y||0)).forEach(a=>own.push(...a.tracks));const s=new Set(own);return own.concat(r.tracks.filter(t=>!s.has(t)))}
 function artistPage(id){
@@ -470,8 +514,8 @@ function artistPage(id){
 function loadArtistInfo(id,v){api("/api/artist_info?id="+id).then(x=>{const ab=v.querySelector("#about");if(ab&&x.about)ab.textContent=x.about}).catch(()=>{})}
 function plPage(id){
   const pl=S.user.playlists.find(p=>p.id===id);if(!pl)return `<div class="empty">Playlist not found</div>`;
-  return `<div class="hero"><div class="big">${plCover(pl,600)}</div><div class="kind">Playlist</div><h1>${esc(pl.name)}</h1><div class="meta">${plural(pl.tracks.length,"song")}</div></div>
-    <div class="acts"><button class="btn acc" data-pa="play">${I.play}Play</button><button class="btn" data-pa="shuf">${I.shuffle}Shuffle</button><button class="btn round" data-pa="more">${I.more}</button></div>
+  return `<div class="hero"><div class="big" data-pa="pic" style="cursor:pointer">${plCover(pl,600)}</div><div class="kind">Playlist</div><h1>${esc(pl.name)}</h1><div class="meta">${plural(pl.tracks.length,"song")}</div></div>
+    <div class="acts"><button class="btn acc" data-pa="play">${I.play}Play</button><button class="btn" data-pa="shuf">${I.shuffle}Shuffle</button>${dlBtn(pl.tracks.filter(i=>S.T[i]))}<button class="btn round" data-pa="more">${I.more}</button></div>
     ${pl.tracks.length?rows(pl.tracks,"pl:"+id,true):`<div class="empty">Empty playlist. Hold your finger on a song and choose Add to playlist.</div>`}`;
 }
 function pageAct(p,k,b){
@@ -479,7 +523,22 @@ function pageAct(p,k,b){
   if(k==="play")P.play(ids,0,false);else if(k==="shuf")P.play(ids,-1,true);
   else if(k==="pin"){const on=togglePin("albums",p.id);b.classList.toggle("on",on);b.innerHTML=on?I.pinf:I.pin}
   else if(k==="more"){if(p.k==="album")albumSheet(p.id);else plSheet(p.id)}
+  else if(k==="dl")toggleDownload(ids,p.k==="album"?"this album":"this playlist");
+  else if(k==="pic"&&p.k==="pl"&&!OFFLINE){const pl=S.user.playlists.find(x=>x.id===p.id);if(pl)pickPlPicture(pl,rerender)}
 }
+/* your own picture for a playlist */
+function pickPlPicture(pl,done){
+  const inp=document.createElement("input");inp.type="file";inp.accept="image/*";inp.style.display="none";document.body.appendChild(inp);
+  inp.onchange=()=>{const f=inp.files&&inp.files[0];inp.remove();if(!f)return;
+    const url=URL.createObjectURL(f),im=new Image();
+    im.onload=async()=>{URL.revokeObjectURL(url);const s=Math.min(im.width,im.height),o=Math.min(1200,s),c=document.createElement("canvas");c.width=c.height=o;
+      c.getContext("2d").drawImage(im,(im.width-s)/2,(im.height-s)/2,s,s,0,0,o,o);
+      try{const r=await api("/api/playlist_picture",{id:pl.id,data:c.toDataURL("image/jpeg",.88)});if(r.error)return toast(r.error);
+        pl.img=r.img;saveUser();toast("Picture changed");done&&done()}catch(e){toast("Couldn't save the picture - no connection")}};
+    im.onerror=()=>{URL.revokeObjectURL(url);toast("That file isn't a picture this can open")};im.src=url};
+  inp.click()}
+async function removePlPicture(pl,done){try{await api("/api/playlist_picture",{id:pl.id,data:""});delete pl.img;saveUser();toast("Picture removed");done&&done()}catch(e){toast("Couldn't reach your PC")}}
+
 
 /* ============================================================ sheets */
 function sheet(html,onclick){
@@ -497,9 +556,9 @@ function trackSheet(id,row){
   const t=S.T[id];if(!t)return;const al=S.A[t.al]||{},pl=row&&row.dataset.list&&row.dataset.list.startsWith("pl:")?row.dataset.list.slice(3):null;
   sheet(`<div class="sh"><div class="mini">${artAlbum(t.al,96,al.t)}</div><div><b>${esc(t.t)}</b><small>${esc(t.a)}</small></div></div>`+
     item("next",I.next2,"Play next")+item("queue",I.queue,"Add to queue")+item("pl",I.plus,"Add to playlist")+item("pin",isPinned("tracks",id)?I.pinf:I.pin,isPinned("tracks",id)?"Unpin":"Pin")+
-    item("al",I.album,"Go to album")+(t.aid?item("ar",I.artist,"Go to artist"):"")+(pl?item("rm",I.trash,"Remove from playlist","danger"):""),
+    dlItem([id])+item("al",I.album,"Go to album")+(t.aid?item("ar",I.artist,"Go to artist"):"")+(pl?item("rm",I.trash,"Remove from playlist","danger"):""),
   k=>{closeSheet();
-    if(k==="next")P.addNext([id]);else if(k==="queue")P.add([id]);else if(k==="pl")plPicker([id]);
+    if(k==="next")P.addNext([id]);else if(k==="queue")P.add([id]);else if(k==="pl")plPicker([id]);else if(k==="dl")toggleDownload([id],"this song");
     else if(k==="pin"){togglePin("tracks",id);rerender()}else if(k==="al"){closeNP();openPage("album",t.al)}else if(k==="ar"){closeNP();openPage("artist",t.aid)}
     else if(k==="rm"){const p=S.user.playlists.find(x=>x.id===pl);const i=+row.dataset.i;p.tracks.splice(i,1);saveUser();drawPage(true);toast("Removed","Undo",()=>{p.tracks.splice(i,0,id);saveUser();drawPage(true)})}});
 }
@@ -507,16 +566,17 @@ function albumSheet(id){
   const a=S.A[id];if(!a)return;
   sheet(`<div class="sh"><div class="mini">${artAlbum(id,96,a.t)}</div><div><b>${esc(a.t)}</b><small>${esc(a.a)}</small></div></div>`+
     item("play",I.play,"Play")+item("shuf",I.shuffle,"Shuffle")+item("next",I.next2,"Play next")+item("queue",I.queue,"Add to queue")+item("pl",I.plus,"Add to playlist")+
-    item("pin",isPinned("albums",id)?I.pinf:I.pin,isPinned("albums",id)?"Unpin album":"Pin album")+(a.aid?item("ar",I.artist,"Go to artist"):""),
+    item("pin",isPinned("albums",id)?I.pinf:I.pin,isPinned("albums",id)?"Unpin album":"Pin album")+dlItem(a.tracks)+(a.aid?item("ar",I.artist,"Go to artist"):""),
   k=>{closeSheet();if(k==="play")P.play(a.tracks,0,false);else if(k==="shuf")P.play(a.tracks,-1,true);else if(k==="next")P.addNext(a.tracks);else if(k==="queue")P.add(a.tracks);
-    else if(k==="pl")plPicker(a.tracks);else if(k==="pin"){togglePin("albums",id);rerender()}else if(k==="ar")openPage("artist",a.aid)});
+    else if(k==="pl")plPicker(a.tracks);else if(k==="pin"){togglePin("albums",id);rerender()}else if(k==="ar")openPage("artist",a.aid);else if(k==="dl")toggleDownload(a.tracks,"this album")});
 }
 function artistSheet(id){const ids=artistTracks(id);sheet(item("play",I.play,"Play")+item("shuf",I.shuffle,"Shuffle")+item("queue",I.queue,"Add to queue"),k=>{closeSheet();if(k==="play")P.play(ids,0,false);else if(k==="shuf")P.play(ids,-1,true);else P.add(ids)})}
 function plSheet(id){
   const pl=S.user.playlists.find(p=>p.id===id);if(!pl)return;const ids=pl.tracks.filter(i=>S.T[i]);
-  sheet(`<div class="sh"><div><b>${esc(pl.name)}</b><small>${plural(pl.tracks.length,"song")}</small></div></div>`+item("play",I.play,"Play")+item("shuf",I.shuffle,"Shuffle")+item("queue",I.queue,"Add to queue")+item("ren",I.edit,"Rename")+item("del",I.trash,"Delete playlist","danger"),
-  async k=>{closeSheet();if(k==="play")P.play(ids,0,false);else if(k==="shuf")P.play(ids,-1,true);else if(k==="queue")P.add(ids);
+  sheet(`<div class="sh"><div><b>${esc(pl.name)}</b><small>${plural(pl.tracks.length,"song")}</small></div></div>`+item("play",I.play,"Play")+item("shuf",I.shuffle,"Shuffle")+item("queue",I.queue,"Add to queue")+dlItem(ids)+item("ren",I.edit,"Rename")+(OFFLINE?"":item("pic",I.image,pl.img?"Change picture":"Choose a picture"))+(pl.img&&!OFFLINE?item("nopic",I.x,"Remove picture"):"")+item("del",I.trash,"Delete playlist","danger"),
+  async k=>{closeSheet();if(k==="play")P.play(ids,0,false);else if(k==="shuf")P.play(ids,-1,true);else if(k==="queue")P.add(ids);else if(k==="dl")toggleDownload(ids,"this playlist");
     else if(k==="ren"){const n=await ask("Rename playlist",pl.name);if(n){pl.name=n;saveUser();rerender()}}
+    else if(k==="pic")pickPlPicture(pl,rerender);else if(k==="nopic")removePlPicture(pl,rerender);
     else if(k==="del"){const i=S.user.playlists.indexOf(pl);S.user.playlists.splice(i,1);saveUser();if(S.pages.length)popPage();rerender();toast(`Deleted “${pl.name}”`,"Undo",()=>{S.user.playlists.splice(i,0,pl);saveUser();rerender()},5000)}});
 }
 function plPicker(ids){
@@ -537,24 +597,65 @@ async function newPlaylist(ids){
 }
 function rerender(){if(S.pages.length)drawPage(true);else render()}
 function settings(){
-  const q=S.quality,opt=(k,t,d)=>`<button class="opt${q===k?" on":""}" data-k="q:${k}"><div><b>${t}</b><small>${d}</small></div><span class="dot"></span></button>`;
-  sheet(`<h3>Settings</h3><div class="lbl">Streaming quality</div>
-    ${opt("auto","Automatic","Full quality on Wi-Fi, data saver on mobile data")}${opt("original","Original","Exactly as stored — FLAC can use a lot of data")}
-    ${opt("320","High","320 kbps MP3")}${opt("128","Data saver","128 kbps MP3 — about 1 MB a minute")}
-    ${S.ffmpeg?"":`<div class="info">Converting needs ffmpeg on fractal — it's installed by the setup there.</div>`}
-    <div class="lbl">Music PC</div><div class="info">${esc(location.host)} · Music Guide ${esc(S.version||"")}${N?" · app "+esc(N.version()):""}</div>
-    ${N?item("forget",I.x,"Connect to a different PC","danger"):""}${N?item("upd",I.down,"Check for app update"):""}`,
+  DL.load();
+  const q=S.quality,opt=(k,t,d,cur,pre)=>`<button class="opt${cur===k?" on":""}" data-k="${pre}:${k}"><div><b>${t}</b><small>${d}</small></div><span class="dot"></span></button>`;
+  let sv={};try{sv=N?JSON.parse(N.saved()):{}}catch(e){}
+  const via=OFFLINE?"not connected":sv.base&&sv.away&&sv.base.startsWith(sv.away)?"away-from-home link":"home Wi-Fi";
+  const nDone=Object.keys(DL.done).length,gb=DL.bytes<1e9?Math.round(DL.bytes/1e6)+" MB":(DL.bytes/1e9).toFixed(1)+" GB";
+  sheet(`<h3>Settings</h3>
+    ${OFFLINE?"":`<div class="lbl">Streaming quality</div>
+    ${opt("auto","Automatic","Full quality on Wi-Fi, data saver on mobile data",q,"q")}${opt("original","Original","Exactly as stored — FLAC can use a lot of data",q,"q")}
+    ${opt("320","High","320 kbps MP3",q,"q")}${opt("128","Data saver","128 kbps MP3 — about 1 MB a minute",q,"q")}`}
+    ${N?`<div class="lbl">Downloads</div>
+    <div class="info">${plural(nDone,"song")} on this phone · ${gb}${DL.free?` · ${(DL.free/1e9).toFixed(0)} GB free`:""}${DL.queue.length||DL.current?`<br>Downloading… ${DL.queue.length} left${DL.wait?" (waiting for Wi-Fi)":""}`:""}</div>
+    ${OFFLINE?"":opt("320","High quality","320 kbps MP3 — about 2.4 MB a minute",S.dlq,"d")+opt("128","Save space","128 kbps MP3 — about 1 MB a minute",S.dlq,"d")+opt("original","Original files","Exactly as stored (FLAC is big)",S.dlq,"d")}
+    <button class="opt${N.wifiOnly()?" on":""}" data-k="wifi"><div><b>Only download on Wi-Fi</b><small>Saves your mobile data</small></div><span class="dot"></span></button>
+    ${DL.queue.length?item("dlcancel",I.x,"Stop downloading"):""}${nDone?item("dlclear",I.trash,"Remove all downloads","danger"):""}`:""}
+    ${N?`<div class="lbl">Your PC</div><div class="info">${esc(sv.pc||"PC")} · via ${via}<br>${sv.away?"Works away from home ✓":"Away from home is off — on your PC: Music Guide → gear button → <b>Away from home</b> → Turn on."}<br>Music Guide ${esc(S.version||"")} · app ${esc(N.version())}</div>
+    ${item("forget",I.x,"Disconnect this phone","danger")}${OFFLINE?"":item("upd",I.down,"Check for app update")}`:""}`,
   k=>{if(k.startsWith("q:")){S.quality=k.slice(2);try{localStorage.setItem("quality",S.quality)}catch(e){}closeSheet();toast("Applies from the next song");return}
-    closeSheet();if(k==="forget")N.forget();else if(k==="upd")checkUpdate(true)});
+    if(k.startsWith("d:")){S.dlq=k.slice(2);try{localStorage.setItem("dlq",S.dlq)}catch(e){}closeSheet();toast("Applies to new downloads");return}
+    closeSheet();
+    if(k==="wifi"){const v=!N.wifiOnly();N.setWifiOnly(v);toast(v?"Downloads wait for Wi-Fi":"Downloads use mobile data too")}
+    else if(k==="dlcancel"){N.cancelDownloads();toast("Stopped")}
+    else if(k==="dlclear"){N.removeDownloads(JSON.stringify(Object.keys(DL.done)));toast("Removed all downloads")}
+    else if(k==="forget")N.forget();else if(k==="upd")checkUpdate(true)});
 }
+S.dlq=(()=>{try{return localStorage.getItem("dlq")||"320"}catch(e){return "320"}})();
+function dlState(ids){const n=DL.count(ids);return{n,all:ids.length&&n===ids.length,busy:ids.some(i=>DL.pending(i))}}
+function dlBtn(ids){if(!N||OFFLINE||!ids.length)return"";const s=dlState(ids);
+  return `<button class="btn round" data-pa="dl" title="Download" style="${s.all?"color:#4ade80":""}">${s.busy?`<span class="spin" style="width:20px;height:20px;border-width:2px"></span>`:s.all?I.dlok:I.dl}</button>`}
+function dlItem(ids){if(!N||OFFLINE)return"";const s=dlState(ids);return item("dl",I.dl,s.all?"Remove download":s.busy?"Downloading…":s.n?`Download the rest (${ids.length-s.n})`:"Download")}
+function dlJobs(ids){
+  const conv=S.ffmpeg&&S.dlq!=="original";
+  return ids.map(id=>{const t=S.T[id];const tc=conv||t.x;const br=S.dlq==="original"?320:+S.dlq;
+    return {id,path:`/audio/${id}`+(tc?`?tc=1&br=${br}`:""),ext:tc?"mp3":(t.p.split(".").pop()||"mp3").toLowerCase(),al:t.al,art:`/art/album/${t.al}?s=600`,lyrics:`/api/lyrics?id=${id}`,title:t.t}});
+}
+function toggleDownload(ids,what){
+  if(!N)return toast("Downloads work in the Music Guide app");
+  ids=ids.filter(i=>S.T[i]);if(!ids.length)return;DL.load();const s=dlState(ids);
+  if(s.all){N.removeDownloads(JSON.stringify(ids));toast(`Removed ${what} from this phone`);return}
+  N.download(JSON.stringify(dlJobs(ids.filter(i=>!DL.has(i)))));DL.load();
+  toast(DL.wait?"Downloads start when you're on Wi-Fi":`Downloading ${what}`);rerender();
+}
+let dlT;
+window.onDownloads=()=>{clearTimeout(dlT);dlT=setTimeout(()=>{const had=DL.current;DL.load();
+  document.querySelectorAll('[data-pa="dl"]').forEach(b=>{const p=S.pages[S.pages.length-1];if(!p)return;
+    const ids=p.k==="album"?S.A[p.id].tracks:(S.user.playlists.find(x=>x.id===p.id)||{tracks:[]}).tracks.filter(i=>S.T[i]);b.outerHTML=dlBtn(ids)});
+  document.querySelectorAll('.view [data-pa="dl"]').forEach(b=>b.onclick=e=>{e.stopPropagation();const p=S.pages[S.pages.length-1];pageAct(p,"dl",b)});
+  if(had&&!DL.current&&!DL.queue.length)toast(DL.error||"Downloads finished");},250)};
 async function checkUpdate(manual){
   if(!N)return;try{const r=await api("/phone/apk_version");if(r.code>N.versionCode()){S.update=true;if(!S.pages.length)render();if(manual)N.installUpdate()}else if(manual)toast("You have the newest version")}catch(e){if(manual)toast("Couldn't check")}
 }
 
 /* ============================================================ player (native in the app, <audio> in a browser) */
-function bitrate(){if(S.quality==="original")return 0;if(S.quality==="auto")return N&&N.isMetered()?128:0;return +S.quality}
+function bitrate(){if(S.quality==="original"||S.conv===false)return 0;if(S.quality==="auto")return N&&N.isMetered()?128:0;return +S.quality}
 function trackURL(t,start){const br=bitrate();const tc=t.x||br;let u=`${location.origin}/audio/${t.id}?${kq()}`;if(tc)u+=`&tc=1&br=${br||320}`+(start?`&start=${start.toFixed(1)}`:"");return {url:u,tc:!!tc}}
-function qItem(id){const t=S.T[id],al=S.A[t.al]||{};const u=trackURL(t);return {id,url:u.url,tc:u.tc,title:t.t,artist:t.a,album:al.t||"",art:`${location.origin}/art/album/${t.al}?s=512&${kq()}`,dur:t.du}}
+function qItem(id){const t=S.T[id],al=S.A[t.al]||{};const base={id,title:t.t,artist:t.a,album:al.t||"",dur:t.du};
+  const lp=N&&DL.has(id)?N.localPath(id):"";
+  if(lp)return Object.assign(base,{url:lp,local:true,tc:false,art:DL.art(t.al)||`/art/album/${t.al}?s=512`});
+  const br=bitrate(),tc=!!(t.x||br);
+  return Object.assign(base,{url:`/audio/${id}`+(tc?`?tc=1&br=${br||320}`:""),tc,art:`/art/album/${t.al}?s=512`});}
 const P={queue:[],idx:-1,orig:null,shuffle:false,repeat:"off",st:{pos:0,dur:0,playing:false},
   cur(){return S.T[this.queue[this.idx]]},curId(){return this.queue[this.idx]},
   play(ids,start=0,shuf){ids=ids.filter(i=>S.T[i]);if(!ids.length)return;if(shuf!==undefined)this.shuffle=shuf;
@@ -569,7 +670,13 @@ const P={queue:[],idx:-1,orig:null,shuffle:false,repeat:"off",st:{pos:0,dur:0,pl
     this.save()},
   update(){if(N)N.updateQueue(JSON.stringify(this.queue.map(qItem)),this.idx);this.save();if($("#np").classList.contains("lyrics")===false)drawNPQueue()},
   toggle(){if(this.idx<0)return;N?N.toggle():H.toggle()},
-  next(){N?N.next():H.next()},prev(){N?N.prev():H.prev()},seek(s){N?N.seek(Math.round(s*1000)):H.seek(s)},
+  next(){N?N.next():H.next()},prev(){N?N.prev():H.prev()},seek(s){if(!N)return H.seek(s);
+    const id=this.curId(),items=id?this.queue.map(qItem):null,c=items&&items[this.idx];
+    if(c&&!c.local){                               // the PC starts the song at that spot (works with every phone and file)
+      if(!c.tc){c.tc=true;c.url=`/audio/${id}?tc=1&br=320`}
+      if(!c.dur)c.dur=curDur();                     // keep the length the phone already knew
+      this.st.pos=s;N.setQueue(JSON.stringify(items),this.idx,Math.round(s*1000),this.st.playing!==false);return}
+    N.seek(Math.round(s*1000))},
   jump(i){this.idx=i;this.send(true,0);this.changed()},
   setRepeat(){this.repeat={off:"all",all:"one",one:"off"}[this.repeat];N?N.setRepeat(this.repeat):0;this.save();drawNPctrls()},
   setShuffle(){const cur=this.curId();this.shuffle=!this.shuffle;
@@ -581,7 +688,7 @@ const P={queue:[],idx:-1,orig:null,shuffle:false,repeat:"off",st:{pos:0,dur:0,pl
     const changed=s.idx!==this.idx;this.st=s;
     if(s.idx>=0&&s.idx<this.queue.length&&changed){this.idx=s.idx;this.changed()}
     document.body.classList.toggle("paused",!s.playing);drawMini();drawNPpos();syncLyrics();
-    if(s.error){toast(s.error)}
+    if(s.error){toast(s.error);if(/library changed/.test(s.error)&&!libFix){libFix=1;loadLib(true).then(()=>{if(!S.pages.length)render()}).catch(()=>{}).finally(()=>setTimeout(()=>libFix=0,20000))}}
   },
   changed(){drawMini(true);document.querySelectorAll(".tr.on").forEach(r=>r.classList.remove("on"));document.querySelectorAll(`.tr[data-t="${this.curId()}"]`).forEach(r=>r.classList.add("on"));
     tintPlaying();if($("#np").classList.contains("on"))drawNP();this.save()},
@@ -629,15 +736,17 @@ function closeNP(){$("#np").classList.remove("on","lyrics")}
 function drawNP(){
   const t=P.cur(),np=$("#np");if(!t)return closeNP();const al=S.A[t.al]||{};
   np.innerHTML=`<div class="bg" style="background-image:url('${artURL(t.al,300)}')"></div>
-    <div class="nptop"><button class="ib" id="npdown" style="background:rgba(255,255,255,.1)">${I.down}</button><small>${esc(al.t||"")}</small><button class="ib" id="npmore" style="background:rgba(255,255,255,.1)">${I.more}</button></div>
+    <div class="nptop"><button class="ib" id="npdown" style="background:rgba(255,255,255,.1)">${I.down}</button><small id="npal" style="cursor:pointer">${esc(al.t||"")}</small><button class="ib" id="npmore" style="background:rgba(255,255,255,.1)">${I.more}</button></div>
     <div class="npbody"><div class="npart"><div class="vwrap"><div class="vinyl turn"><div class="lbl">${artAlbum(t.al,300,al.t)}</div></div></div><div class="cvbig">${artAlbum(t.al,600,al.t)}</div></div></div>
     <div class="lyr" id="lyr"></div>
-    <div class="nptitle"><div class="tx"><h2>${esc(t.t)}</h2><p>${esc(t.a)}</p></div><button class="ib" id="nppin" style="background:none;border:0;color:${isPinned("tracks",t.id)?"var(--pin)":"rgba(255,255,255,.7)"}">${isPinned("tracks",t.id)?I.pinf:I.pin}</button></div>
+    <div class="nptitle"><div class="tx"><h2>${esc(t.t)}</h2><p id="npar" style="cursor:pointer">${esc(t.a)}</p></div><button class="ib" id="nppin" style="background:none;border:0;color:${isPinned("tracks",t.id)?"var(--pin)":"rgba(255,255,255,.7)"}">${isPinned("tracks",t.id)?I.pinf:I.pin}</button></div>
     <div class="seek" id="seek"><div class="tr0"><div class="fill" id="sfill"></div></div><div class="knob" id="sknob"></div></div>
     <div class="times"><span id="tcur">0:00</span><span id="tdur">${fmt(t.du)}</span></div>
     <div class="ctrls"><button class="sm" id="bshuf">${I.shuffle}</button><button id="bprev">${I.prev}</button><button class="pp" id="bpp"></button><button id="bnext">${I.next}</button><button class="sm" id="brep"></button></div>
     <div class="npfoot"><button id="blyr">${I.lyrics}</button><button id="bq">${I.queue}</button></div>`;
   $("#npdown").onclick=closeNP;$("#npmore").onclick=()=>trackSheet(t.id);
+  $("#npar").onclick=()=>{const id=t.aid||al.aid;if(!id||!S.R[id])return;vib(8);closeNP();openPage("artist",id)};
+  $("#npal").onclick=()=>{if(!S.A[t.al])return;vib(8);closeNP();openPage("album",t.al)};
   $("#nppin").onclick=()=>{togglePin("tracks",t.id);drawNP()};
   $("#bpp").onclick=()=>{vib(12);P.toggle();setTimeout(()=>P.tick(),80)};$("#bnext").onclick=()=>{vib(10);P.next()};$("#bprev").onclick=()=>{vib(10);P.prev()};
   $("#bshuf").onclick=()=>P.setShuffle();$("#brep").onclick=()=>P.setRepeat();
@@ -652,11 +761,12 @@ function drawNP(){
 }
 function drawNPctrls(){const s=$("#bshuf"),r=$("#brep");if(!s)return;s.classList.toggle("on",P.shuffle);r.innerHTML=I.repeat+(P.repeat==="one"?'<span class="one">1</span>':"");r.classList.toggle("on",P.repeat!=="off")}
 let dragging=null;
-function drawNPpos(){const f=$("#sfill");if(!f)return;const d=P.st.dur||(P.cur()||{}).du||0,p=dragging??P.st.pos;const pc=d?Math.min(100,p/d*100):0;
+function drawNPpos(){const f=$("#sfill");if(!f)return;const d=curDur(),p=dragging??P.st.pos;const pc=d?Math.min(100,p/d*100):0;
   f.style.width=pc+"%";$("#sknob").style.left=pc+"%";$("#tcur").textContent=fmt(p);$("#tdur").textContent=fmt(d);$("#bpp").innerHTML=P.st.playing?I.pause:I.play}
-function seekBind(){const el=$("#seek");const f=e=>{const r=el.getBoundingClientRect();return Math.max(0,Math.min(1,(e.clientX-r.left)/r.width))*(P.st.dur||(P.cur()||{}).du||0)};
+function seekBind(){const el=$("#seek");const f=e=>{const r=el.getBoundingClientRect();return Math.max(0,Math.min(1,(e.clientX-r.left)/r.width))*curDur()};
   el.onpointerdown=e=>{el.setPointerCapture(e.pointerId);dragging=f(e);drawNPpos();el.onpointermove=ev=>{dragging=f(ev);drawNPpos()};
-    el.onpointerup=ev=>{const s=f(ev);dragging=null;el.onpointermove=null;P.seek(s);vib(8)}}}
+    el.onpointerup=ev=>{const s=f(ev);dragging=null;el.onpointermove=null;if(curDur()>0){P.seek(s);vib(8)}else{drawNPpos();toast("Still reading this song's length on your PC - try again in a minute")}}}}
+function curDur(){return Math.max(P.st.dur||0,(P.cur()||{}).du||0)}
 function drawNPQueue(){}
 function queueSheet(){
   const rowsHtml=P.queue.slice(P.idx,P.idx+200).map((id,k)=>{const i=P.idx+k,t=S.T[id];if(!t)return"";const al=S.A[t.al]||{};
@@ -668,7 +778,7 @@ const LY={id:null,lines:null,plain:null,state:""};
 async function loadLyrics(t){
   const box=$("#lyr");if(!box)return;
   if(LY.id!==t.id){LY.id=t.id;LY.state="loading";box.innerHTML=`<div class="msg"><span class="spin"></span></div>`;
-    let r={};try{r=await api("/api/lyrics?id="+t.id)}catch(e){r={error:1}}if(LY.id!==t.id)return;
+    let r={};try{r=await api("/api/lyrics?id="+t.id)}catch(e){r={error:1};if(N)try{const l=N.localLyrics(t.id);if(l)r=JSON.parse(l)}catch(e2){}}if(LY.id!==t.id)return;
     LY.lines=null;LY.plain=null;
     if(r.synced){LY.lines=[];for(const raw of r.synced.split(/\r?\n/)){const tg=[...raw.matchAll(/\[(\d+):(\d+(?:[.:]\d+)?)\]/g)];const tx=raw.replace(/\[[^\]]*\]/g,"").trim();for(const m of tg)LY.lines.push({t:+m[1]*60+parseFloat(m[2].replace(":",".")),text:tx})}LY.lines.sort((a,b)=>a.t-b.t);LY.state="synced"}
     else if(r.plain){LY.plain=r.plain;LY.state="plain"}else LY.state=r.instrumental?"instr":"none"}

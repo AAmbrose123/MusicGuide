@@ -2801,6 +2801,7 @@ const I={
   folder:sv('<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>'),
   next2:sv('<path d="M5 12h12M13 6l6 6-6 6"/>'),
   trash:sv('<path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/>'),
+  image:sv('<rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m21 15-4.5-4.5L5 21"/>'),
   edit:sv('<path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>'),
   save:sv('<path d="M12 3v12M7 10l5 5 5-5M5 21h14"/>'),
   img:sv('<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/>'),
@@ -2895,8 +2896,9 @@ async function poll(){
     else pill.classList.remove("on");
     if(s.rev!==S.rev){await loadLib();if(!S.page&&!dragging)render();else if(S.page)refreshPage()}
     if(s.art!==S.artRev){S.artRev=s.art;retryArt()}
+    pairDialogs(s.pairs);
   }catch(e){}
-  pollT=setTimeout(poll,S.status.queue?700:S.status.scanning?1500:5000);
+  pollT=setTimeout(poll,S.status.queue?700:S.status.scanning?1500:2000);
 }
 
 /* ============================================================ top bar */
@@ -3051,11 +3053,24 @@ function trackList(ids,o={}){
 }
 /* ---- playlists */
 function plCover(pl,size){
+  if(pl.img)return `<div class="art" style="--h:${hue(pl.id)}">${I.note}<img src="/art/playlist/${pl.id}/${pl.img}?s=${size>300?600:300}" onerror="this.classList.add('miss')" alt=""></div>`;
   const als=[];for(const id of pl.tracks){const t=S.T[id];if(t&&!als.includes(t.al))als.push(t.al);if(als.length>=4)break}
   if(!als.length)return `<div class="art" style="--h:${hue(pl.id)}">${I.note}</div>`;
   if(als.length<4)return artAlbum(als[0],size,(S.A[als[0]]||{}).t);
   return `<div class="mosaic">${als.map(a=>`<div>${artAlbum(a,Math.round(size/2),(S.A[a]||{}).t)}</div>`).join("")}</div>`;
 }
+/* your own picture for a playlist */
+function pickPlPicture(pl,done){
+  const inp=document.createElement("input");inp.type="file";inp.accept="image/*";inp.style.display="none";document.body.appendChild(inp);
+  inp.onchange=()=>{const f=inp.files&&inp.files[0];inp.remove();if(!f)return;
+    const url=URL.createObjectURL(f),im=new Image();
+    im.onload=async()=>{URL.revokeObjectURL(url);const s=Math.min(im.width,im.height),o=Math.min(1200,s),c=document.createElement("canvas");c.width=c.height=o;
+      c.getContext("2d").drawImage(im,(im.width-s)/2,(im.height-s)/2,s,s,0,0,o,o);
+      try{const r=await api("/api/playlist_picture",{id:pl.id,data:c.toDataURL("image/jpeg",.88)});if(r.error)return toast(r.error);
+        pl.img=r.img;saveUser();toast("Picture changed");done&&done()}catch(e){toast("Couldn't save the picture - no connection")}};
+    im.onerror=()=>{URL.revokeObjectURL(url);toast("That file isn't a picture this can open")};im.src=url};
+  inp.click()}
+async function removePlPicture(pl,done){try{await api("/api/playlist_picture",{id:pl.id,data:""});delete pl.img;saveUser();toast("Picture removed");done&&done()}catch(e){toast("Couldn't reach your PC")}}
 const plDur=pl=>pl.tracks.reduce((s,id)=>s+((S.T[id]||{}).du||0),0);
 function playlistsView(){
   const pls=S.user.playlists;
@@ -3139,12 +3154,17 @@ function searchView(){
     }
     searchCache={q:S.q,rev:S.rev,lib:S.lib,ar,al,tr,fuzzy};
   }
-  const {ar,tr,fuzzy}=searchCache,al=namedFirst(searchCache.al);
+  const {ar,fuzzy}=searchCache,al=namedFirst(searchCache.al);
+  let tr=searchCache.tr;
+  {const arIds=new Set(ar.map(a=>a.id)),alIds=new Set(al.map(a=>a.id));   // songs already shown through their artist or album
+   if(ar.length||al.length)tr=tr.filter(t=>!alIds.has(t.al)&&!arIds.has(t.aid)&&!arIds.has((S.A[t.al]||{}).aid))}
   S.searchIds=tr.map(t=>t.id);
   if(!ar.length&&!al.length&&!tr.length)return `<div class="empty">${I.search}<h3>Nothing matches “${esc(S.q)}”</h3><p>Try fewer words, or check the spelling.</p></div>`;
   let h=fuzzy?`<div class="stat" style="margin:0 0 6px">No exact matches — showing close spellings.</div>`:"";
   if(ar.length)h+=`<h2 class="sec">Artists</h2><div class="grid">${ar.map(artistCard).join("")}</div>`;
-  if(al.length)h+=`<h2 class="sec">Albums &amp; singles</h2><div class="grid">${al.map(albumCard).join("")}</div>`;
+  const alb=al.filter(a=>!isSingle(a)),sgl=al.filter(isSingle);
+  if(alb.length)h+=`<h2 class="sec">Albums</h2><div class="grid">${alb.map(albumCard).join("")}</div>`;
+  if(sgl.length)h+=`<h2 class="sec">Singles &amp; EPs</h2><div class="grid">${sgl.map(albumCard).join("")}</div>`;
   if(tr.length)h+=`<h2 class="sec">Songs <small>${tr.length>=150?"top 150":tr.length}</small></h2>`+trackList(S.searchIds,{list:"search",cover:true});
   return h;
 }
@@ -3320,6 +3340,7 @@ function playlistPage(pg,pl){
       <div class="meta"><span>${plural(ids.length,"song")}</span><span>${fmtLong(plDur(pl))}</span></div></div></div>
     <div class="actions"><button class="btn acc big" data-pa="play"${ids.length?"":" disabled"}>${I.play}Play</button><button class="btn big" data-pa="shuf">${I.shuffle}Shuffle</button>
       <button class="btn round" data-pa="rename" title="Rename">${I.edit}</button>
+      <button class="btn round" data-pa="pic" title="${pl.img?"Change the picture (right-click to remove it)":"Choose a picture"}">${I.image}</button>
       ${S.vlc?`<button class="btn round" data-pa="vlc" title="Open in VLC">${I.vlc}</button>`:""}
       <button class="btn round" data-pa="export" title="Save as .m3u8 file (for phones, cars, other players)">${I.save}</button>
       <button class="btn round danger" data-pa="del" title="Delete playlist">${I.trash}</button></div>
@@ -3327,9 +3348,11 @@ function playlistPage(pg,pl){
   const live=()=>ids.filter(id=>S.T[id]);
   pg.querySelector(".actions").onclick=e=>{const b=e.target.closest("[data-pa]");if(!b)return;const k=b.dataset.pa;
     if(k==="play")P.play(live(),0,false);else if(k==="shuf")P.play(live(),-1,true);else if(k==="vlc")vlc(live());
-    else if(k==="rename")renamePlaylist(pl);else if(k==="export")api("/api/export",{id:pl.id}).then(r=>toast(r.error||"Saved to "+r.path,null,null,5000));
+    else if(k==="rename")renamePlaylist(pl);else if(k==="pic")pickPlPicture(pl,refreshPage);else if(k==="export")api("/api/export",{id:pl.id}).then(r=>toast(r.error||"Saved to "+r.path,null,null,5000));
     else if(k==="del")deletePlaylist(pl)};
   $("#plname").onclick=()=>renamePlaylist(pl);
+  pg.querySelector(".hero .big").style.cursor="pointer";pg.querySelector(".hero .big").onclick=()=>pickPlPicture(pl,refreshPage);
+  const pb=pg.querySelector('[data-pa="pic"]');pb.oncontextmenu=e=>{e.preventDefault();if(pl.img)removePlPicture(pl,refreshPage)};
   dragSort(pg.querySelector(".tl"),".tr[data-i]",(from,to)=>{const [x]=pl.tracks.splice(from,1);pl.tracks.splice(to,0,x);saveUser();refreshPage()});
 }
 function plRemove(i){
@@ -3467,6 +3490,85 @@ async function setKind(a,k){
 async function vlc(ids){if(!ids.length)return;P.pause();const r=await api("/api/vlc",{ids});toast(r.error||"Opened in VLC")}
 async function rescan(){const r=await api("/api/rescan",{});toast(r.ok?"Rescanning your music…":"Already scanning");S.status.scanning=true;poll()}
 
+/* phone app: get the app, paired phones, away-from-home link */
+const ago=t=>{if(!t)return"never";const d=Date.now()/1000-t;if(d<120)return"just now";if(d<3600)return Math.round(d/60)+" min ago";if(d<86400)return Math.round(d/3600)+" hr ago";return Math.round(d/86400)+" days ago"};
+function phoneSection(ph){
+  const tog=(id,on,t,d)=>`<div class="tog${on?" on":""}" id="${id}"><div><b>${t}</b><small>${d}</small></div><span class="sw"></span></div>`;
+  return `<h4>Phone app</h4>
+  <div class="libi" style="align-items:flex-start;gap:18px;padding:16px">
+    <div id="qrbox" style="background:#fff;border-radius:16px;padding:10px;width:176px;height:176px;flex:none;display:grid;place-items:center;box-shadow:0 10px 30px rgba(0,0,0,.4)"></div>
+    <div class="tx"><b style="font-size:16px">Get the app</b>
+      <small style="white-space:normal;line-height:1.6;margin-top:6px;font-size:13px">With your phone on the same Wi-Fi as this PC, point its camera at the code and tap the link.
+      Open the app: it finds this PC by itself. Then click <span style="color:var(--text);font-weight:700">Allow</span> here.</small>
+      ${ph.lan.length?"":`<small class="off" style="margin-top:8px;white-space:normal">This PC doesn't seem to be on a home network.</small>`}
+      <button class="btn" id="pfw" style="height:32px;font-size:12.5px;margin-top:10px">${I.refresh}Phone can't find this PC? Fix it</button></div></div>
+  ${awayBlock(ph)}
+  <div class="libi" style="flex-direction:column;align-items:stretch;gap:2px;padding:12px 16px">
+    <b style="margin-bottom:4px">Paired phones</b>
+    ${ph.devices.length?ph.devices.map(d=>`<div style="display:flex;align-items:center;gap:10px;padding:6px 0"><span style="flex:1;font-weight:650">${esc(d.name)} <span style="color:var(--mute);font-weight:400;font-size:12.5px">· last used ${ago(d.last)}</span></span>
+      <button class="ib" data-prn="${d.id}" title="Rename" style="width:34px;height:34px">${I.edit}</button><button class="ib" data-prm="${d.id}" title="Remove: this phone has to pair again" style="width:34px;height:34px">${I.trash}</button></div>`).join(""):`<small style="color:var(--mute)">None yet.</small>`}
+  </div>
+  ${tog("pkeep",ph.keep,"Keep working when I close this window","The phone can still play after you close Music Guide (until this PC is turned off)")}
+  ${tog("pstart",ph.startup,"Start with Windows","The phone works as soon as this PC is on, without opening Music Guide")}`;
+}
+function awayBlock(ph){
+  const st=ph.awayState||{},on=ph.awayOn,lan=ph.lan[0]||"this PC";
+  let msg,extra="";
+  if(!on)msg="Off — the phone only plays on your home Wi-Fi. Turn it on to play anywhere, on any Wi-Fi or mobile data. Nothing else to install.";
+  else if(st.state==="on"||(ph.away&&!st.state))msg=`On ✓ — phones connect through your router${ph.away?` (<span style="color:var(--text);user-select:text">${esc(ph.away.replace("https://",""))}</span>)`:""}. Encrypted, and only paired phones get in.`;
+  else if(st.state==="norouter"){msg=esc(st.detail||"Your router didn't open the door by itself.");
+    extra=`<div style="color:var(--mute);line-height:1.6;font-size:13px;padding-left:48px">Two ways to fix it:<br>
+      1. In your router's settings, turn on <b style="display:inline;color:var(--text)">UPnP</b>, then click <b style="display:inline;color:var(--text)">Try again</b>.<br>
+      2. Or add a <b style="display:inline;color:var(--text)">port forward</b> there: TCP port <b style="display:inline;color:var(--text);user-select:text">${ph.awayPort}</b> to <b style="display:inline;color:var(--text);user-select:text">${esc(lan)}</b>, then click <b style="display:inline;color:var(--text)">I set it up myself</b>.<br>
+      <span style="color:var(--dim)">Tip: in the router, give this PC a fixed address (“DHCP reservation”) so it keeps ${esc(lan)}.</span></div>
+      <div style="display:flex;gap:8px;padding-left:48px"><button class="btn" id="paretry" style="height:34px">Try again</button><button class="btn" id="pamanual" style="height:34px">I set it up myself</button></div>`}
+  else if(st.state==="cgnat"){msg=`Your internet provider doesn't give your home its own internet address, so nothing outside can reach this PC. ${esc(st.detail||"")}`;
+    extra=`<div style="color:var(--mute);line-height:1.6;font-size:13px;padding-left:48px">You can ask your provider for a “public IPv4 address” (often free, sometimes a small fee). Until then, download music to the phone for when you're out — it plays with no connection.</div>`}
+  else if(st.state==="error")msg=esc(st.detail||"Something went wrong.");
+  else msg="Checking your router…";
+  return `<div class="libi" style="flex-direction:column;align-items:stretch;gap:8px;padding:14px 16px">
+    <div style="display:flex;align-items:center;gap:12px"><span class="fi">${I.song}</span><div class="tx"><b>Away from home</b>
+      <small style="white-space:normal;line-height:1.55">${msg}</small></div>
+      <button class="btn${on?"":" acc"}" id="paway" style="margin-left:auto">${on?"Turn off":"Turn on"}</button></div>${extra}
+    ${on&&st.state==="on"?`<small style="color:var(--dim);white-space:normal;line-height:1.5;padding-left:48px">Test it: turn the phone's Wi-Fi off and play a song on mobile data. If your home's internet address changes, the phone picks up the new one next time it's on your Wi-Fi.</small>`:""}</div>`;
+}
+function wirePhone(bg,ph,reopen){
+  const lan=ph.lan[0]||location.hostname,url=`http://${lan}:${ph.port}/phone/get`;
+  const q=qrcode(0,"M");q.addData(url);q.make();const box=bg.querySelector("#qrbox");box.innerHTML=q.createSvgTag({cellSize:5,margin:0,scalable:true});
+  const sv=box.querySelector("svg");sv.style.width=sv.style.height="156px";box.title=url;
+  bg.querySelector("#pfw").onclick=async()=>{toast("Windows will ask for permission — click Yes");const r=await api("/api/phone/firewall",{});toast(r.error||"Done — try the phone again")};
+  const awayOn=async(manual)=>{const b=bg.querySelector("#paway");b.disabled=true;b.innerHTML=`<span class="spin"></span>Opening…`;
+    const r=await api("/api/away/on",manual===undefined?{}:{manual});
+    toast(r.state==="on"?"Away from home is on":r.state==="cgnat"?"Your internet connection can't be reached from outside":r.state==="norouter"?"Your router needs a hand — see the steps":"Couldn't turn it on",null,null,4000);reopen()};
+  bg.querySelector("#paway").onclick=async()=>{if(ph.awayOn){await api("/api/away/off",{});toast("Away from home is off");reopen()}else awayOn(false)};
+  const rt=bg.querySelector("#paretry");if(rt)rt.onclick=()=>awayOn(false);
+  const mn=bg.querySelector("#pamanual");if(mn)mn.onclick=()=>awayOn(true);
+  bg.querySelectorAll("[data-prm]").forEach(b=>b.onclick=async()=>{await api("/api/phone/remove",{id:b.dataset.prm});toast("Removed — that phone has to pair again");reopen()});
+  bg.querySelectorAll("[data-prn]").forEach(b=>b.onclick=async()=>{const d=ph.devices.find(x=>x.id===b.dataset.prn);bg.remove();const n=await ask("Phone name",d.name,"Save");if(n)await api("/api/phone/rename",{id:d.id,name:n});settings()});
+  const t=(id,path)=>{const el=bg.querySelector("#"+id);el.onclick=async()=>{const v=!el.classList.contains("on");el.classList.toggle("on",v);await api(path,{on:v})}};
+  t("pkeep","/api/phone/keep");t("pstart","/api/phone/startup");
+}
+function openExternal(u){const a=document.createElement("a");a.href=u;a.target="_blank";a.click()}
+function dlgInfo(title,html){
+  const bg=document.createElement("div");bg.className="dlgbg";
+  bg.innerHTML=`<div class="dlg sm"><h2>${esc(title)}</h2><p style="color:var(--mute);line-height:1.6;margin:0">${html}</p><div class="row"><button class="btn acc">OK</button></div></div>`;
+  document.body.appendChild(bg);bg.querySelector("button").onclick=()=>bg.remove();
+}
+/* a phone on the Wi-Fi asking to connect */
+const pairShown=new Set();
+function pairDialogs(list){
+  for(const p of list||[]){
+    if(pairShown.has(p.id))continue;pairShown.add(p.id);
+    const bg=document.createElement("div");bg.className="dlgbg";
+    bg.innerHTML=`<div class="dlg sm" style="text-align:center"><div style="width:72px;height:72px;border-radius:22px;margin:0 auto 16px;display:grid;place-items:center;background:linear-gradient(140deg,var(--acc),var(--c3))">${I.song.replace("<svg",'<svg style="width:36px;height:36px;color:#fff"')}</div>
+      <h2 style="margin-bottom:8px">${esc(p.device)} wants to connect</h2><p style="color:var(--mute);line-height:1.6;margin:0">Allow it to play your music? Only say yes if it's your phone (or someone you trust).</p>
+      <div class="row" style="justify-content:center"><button class="btn" data-a="0">Don't allow</button><button class="btn acc" data-a="1">Allow</button></div></div>`;
+    document.body.appendChild(bg);
+    bg.onclick=async e=>{const b=e.target.closest("[data-a]");if(!b)return;bg.remove();await api("/api/pair/answer",{id:p.id,allow:b.dataset.a==="1"});
+      toast(b.dataset.a==="1"?`${p.device} is connected`:"Not allowed")};
+  }
+}
+
 /* settings */
 async function settings(){
   const st=await api("/api/state");S.config=st.config;
@@ -3480,18 +3582,7 @@ async function settings(){
     <div class="addrow" style="margin-top:12px"><input id="spath" placeholder="\\\\PCNAME\\Music" spellcheck="false"><button class="btn" id="sbrowse">${I.folder}Browse…</button><button class="btn acc" id="sadd">${I.plus}Add</button></div>
     <div style="display:flex;gap:10px;margin-top:12px;align-items:center"><button class="btn" id="srescan">${I.refresh}Rescan now</button><span class="stat" style="margin:0">${S.tracks.length.toLocaleString()} songs · ${S.albums.length.toLocaleString()} albums${st.status.last?" · last checked "+new Date(st.status.last*1000).toLocaleString():""}</span></div>
     <div style="display:flex;gap:10px;margin-top:10px;align-items:center"><button class="btn" id="sfindart">${I.img}Find missing covers</button><span class="stat" style="margin:0" id="artcount"></span></div>
-    ${st.phone?`<h4>Phone app</h4>
-    <div class="libi" style="flex-direction:column;align-items:stretch;gap:10px"><div style="display:flex;align-items:center;gap:14px"><span class="fi">${I.song}</span><div class="tx"><small>Phone code</small><b style="font-size:26px;letter-spacing:4px;font-family:Consolas,monospace">${esc(st.phone.key)}</b></div>
-      <button class="btn" id="snewkey" style="margin-left:auto">${I.refresh}New code</button></div>
-      <small style="color:var(--mute);line-height:1.6">In the app, type one of these as the Music PC:<br>${st.phone.addrs.map(a=>`<b style="color:var(--text);user-select:text">${esc(a.addr)}</b> — ${esc(a.kind)}`).join("<br>")}
-</small>
-      <div style="display:flex;gap:18px;align-items:center;margin-top:4px">
-        <div id="qrbox" style="background:#fff;border-radius:16px;padding:10px;width:196px;height:196px;flex:none;display:grid;place-items:center;box-shadow:0 10px 30px rgba(0,0,0,.4)"></div>
-        <div style="min-width:0"><b style="font-size:15px">Scan to get the app</b>
-          <small style="display:block;color:var(--mute);line-height:1.55;margin-top:6px">Point the phone's camera at it and tap the link. The page that opens has the download and shows the phone code to type into the app.</small>
-          <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:10px" id="qraddrs">${st.phone.addrs.map((a,i)=>`<button class="btn" data-qa="${esc(a.addr)}" style="height:30px;padding:0 10px;font-size:12px${i?"":";border-color:var(--acc)"}">${esc(a.kind.split(" (")[0])}</button>`).join("")}</div>
-          <small style="display:block;color:var(--dim);margin-top:8px;font-size:11.5px;line-height:1.5">Pick <b>Tailscale</b> if the phone has Tailscale on, or <b>Home Wi-Fi</b> if it's on your home network.</small></div>
-      </div></div>`:""}
+    ${st.phone?phoneSection(st.phone):""}
     <h4>Online</h4>
     ${tog("online","Covers, artist photos &amp; bios","Finds missing album covers (Cover Art Archive) and artist info (MusicBrainz, Wikipedia)")}
     ${tog("lyrics","Lyrics","Synced lyrics from LRCLIB. A .lrc file next to a song is always used first")}
@@ -3509,13 +3600,8 @@ async function settings(){
     toast("Added — scanning now");bg.remove();settings();poll()};
   bg.querySelector("#sadd").onclick=add;bg.querySelector("#spath").onkeydown=e=>{if(e.key==="Enter")add()};
   bg.querySelector("#srescan").onclick=()=>{rescan();close()};
-  if(st.phone){const qa=bg.querySelector("#qraddrs");const draw=addr=>{const url=`http://${addr}:${st.phone.port}/phone/get?k=${encodeURIComponent(st.phone.key)}`;
-      const q=qrcode(0,"M");q.addData(url);q.make();bg.querySelector("#qrbox").innerHTML=q.createSvgTag({cellSize:5,margin:0,scalable:true});
-      const sv=bg.querySelector("#qrbox svg");sv.style.width=sv.style.height="176px";bg.querySelector("#qrbox").title=url;
-      qa.querySelectorAll("button").forEach(b=>b.style.borderColor=b.dataset.qa===addr?"var(--acc)":"")};
-    qa.onclick=e=>{const b=e.target.closest("[data-qa]");if(b)draw(b.dataset.qa)};
-    if(st.phone.addrs.length)draw(st.phone.addrs[0].addr)}
-  const nk=bg.querySelector("#snewkey");if(nk)nk.onclick=async()=>{const r=await api("/api/phone/newkey",{});toast("New phone code: "+r.key+" — phones need to type it again",null,null,6000);bg.remove();settings()};
+  if(st.phone)wirePhone(bg,st.phone,()=>{bg.remove();settings()});
+
   bg.querySelector("#sfindart").onclick=async()=>{const r=await api("/api/find_art",{});toast(r.queued?`Looking for ${plural(r.queued,"cover")} in the background…`:"Every album already has a cover, or none could be found");poll()};
   bg.querySelectorAll("[data-rm]").forEach(b=>b.onclick=async()=>{bg.remove();const p=b.dataset.rm;
     await api("/api/library/remove",{path:p});S.lib="all";toast("Folder removed from the app (files not touched)");await loadLib();settings()});

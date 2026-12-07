@@ -40,8 +40,8 @@ import java.util.List;
  */
 public class Player implements MediaPlayer.OnPreparedListener, MediaPlayer.OnCompletionListener, MediaPlayer.OnErrorListener {
     static class Item {
-        String id, url, title, artist, album, art;
-        boolean tc;
+        String id, url, title, artist, album, art;     // url/art: paths on the PC (/audio/..), or a file on the phone
+        boolean tc, local;
         double dur;
     }
 
@@ -106,6 +106,7 @@ public class Player implements MediaPlayer.OnPreparedListener, MediaPlayer.OnCom
                 it.id = o.optString("id");
                 it.url = o.optString("url");
                 it.tc = o.optBoolean("tc");
+                it.local = o.optBoolean("local");
                 it.title = o.optString("title");
                 it.artist = o.optString("artist");
                 it.album = o.optString("album");
@@ -123,7 +124,7 @@ public class Player implements MediaPlayer.OnPreparedListener, MediaPlayer.OnCom
         try {
             for (Item it : q) {
                 JSONObject o = new JSONObject();
-                o.put("id", it.id); o.put("url", it.url); o.put("tc", it.tc); o.put("title", it.title);
+                o.put("id", it.id); o.put("url", it.url); o.put("tc", it.tc); o.put("local", it.local); o.put("title", it.title);
                 o.put("artist", it.artist); o.put("album", it.album); o.put("art", it.art); o.put("dur", it.dur);
                 a.put(o);
             }
@@ -158,6 +159,21 @@ public class Player implements MediaPlayer.OnPreparedListener, MediaPlayer.OnCom
     }
 
     // ------------------------------------------------------------------ playback
+    /** Full address for a song: a file on the phone, or the PC (home Wi-Fi or away link - whichever works now). */
+    String resolve(Item it, int startMs) {
+        if (it.local) return it.url;
+        if (Conn.base(ctx).isEmpty() && Conn.pick(ctx) == null) return null;
+        String u = LocalProxy.url(ctx) + it.url + (it.url.contains("?") ? "&" : "?") + "k=" + Conn.enc(Conn.token(ctx));
+        if (it.tc && startMs > 0) u += "&start=" + (startMs / 1000.0);
+        return u;
+    }
+
+    String artUrl(Item it) {
+        if (it.art == null || it.art.isEmpty()) return null;
+        if (it.art.startsWith("file://")) return it.art;
+        return LocalProxy.url(ctx) + it.art + (it.art.contains("?") ? "&" : "?") + "k=" + Conn.enc(Conn.token(ctx));
+    }
+
     MediaPlayer newPlayer() {
         MediaPlayer p = new MediaPlayer();
         p.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
@@ -174,13 +190,15 @@ public class Player implements MediaPlayer.OnPreparedListener, MediaPlayer.OnCom
         idx = i;
         Item it = current();
         if (it == null) { changed(); return; }
-        String url = it.url;
         offset = 0;
         seekAfter = 0;
         if (startMs > 0) {
-            if (it.tc) { url += "&start=" + (startMs / 1000.0); offset = startMs; }   // converted stream: ask the PC to start there
+            if (it.tc && !it.local) offset = startMs;       // converted stream: the PC starts it there
             else seekAfter = startMs;
         }
+        Updater.check(ctx, false);                      // now and then, look for a newer app on the PC
+        String url = resolve(it, startMs);
+        if (url == null) { error = "Can't reach your PC - downloaded songs still play"; wantPlay = false; changed(); return; }
         try {
             mp = newPlayer();
             mp.setDataSource(url);
@@ -199,8 +217,9 @@ public class Player implements MediaPlayer.OnPreparedListener, MediaPlayer.OnCom
     public synchronized void onPrepared(MediaPlayer p) {
         if (p == mp) {
             prepared = true;
-            if (seekAfter > 0) p.seekTo(seekAfter);
-            seekAfter = 0;
+            Item cur = current();
+            try { if (cur != null && cur.dur <= 0 && !cur.tc && p.getDuration() > 0) cur.dur = p.getDuration() / 1000.0; } catch (Exception ignored) { }
+            if (seekAfter > 0) { int to = seekAfter; seekAfter = 0; jump(to); }
             if (wantPlay) p.start();
             prepareNext();
             updateSession();
@@ -225,9 +244,11 @@ public class Player implements MediaPlayer.OnPreparedListener, MediaPlayer.OnCom
         if (ni < 0 || (next != null && nextIdx == ni)) return;
         dropNext();
         Item it = queue.get(ni);
+        String url = resolve(it, 0);
+        if (url == null) return;
         try {
             next = newPlayer();
-            next.setDataSource(it.url);
+            next.setDataSource(url);
             nextIdx = ni;
             nextReady = false;
             next.prepareAsync();
@@ -273,14 +294,80 @@ public class Player implements MediaPlayer.OnPreparedListener, MediaPlayer.OnCom
         }
     }
 
+    /** Ask the PC (through the relay) what went wrong with a song, in plain words. */
+    static String why(String url, int what, int extra) {
+        if (url == null) return "your PC can't be reached";
+        java.net.HttpURLConnection c = null;
+        try {
+            c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection(java.net.Proxy.NO_PROXY);
+            c.setConnectTimeout(8000);
+            c.setReadTimeout(15000);
+            c.setRequestProperty("Range", "bytes=0-1");
+            int r = c.getResponseCode();
+            String x = c.getHeaderField("X-Error");
+            if (x != null && !x.isEmpty()) {
+                if (x.equals("offline")) return "your PC can't open the file - is fractal on?";
+                if (x.equals("notinlib")) return "your library changed - refreshing it, try again in a moment";
+                return x;
+            }
+            if (r == 502) return "your PC can't be reached";
+            if (r == 401 || r == 403) return "this phone isn't paired any more - pair it again";
+            if (r == 404) return "your library changed - refreshing it, try again in a moment";
+            if (r >= 400) return "your PC answered " + r;
+            String t = c.getContentType();
+            return "the phone couldn't play this file (" + (t == null ? "unknown type" : t) + ", code " + what + "/" + extra + ")";
+        } catch (Exception e) {
+            return "no answer (" + e.getClass().getSimpleName() + ")";
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    int retries = 0;
+    String retryFor = "";
+
     @Override
     public synchronized boolean onError(MediaPlayer p, int what, int extra) {
         if (p == next) { dropNext(); return true; }
-        Item it = current();
-        error = "Couldn't play " + (it != null ? it.title : "that song") + " - is the music PC on?";
-        final int ni = idx + 1 < queue.size() ? idx + 1 : -1;
+        final Item it = current();
+        if (it == null) return true;
+        final int at = pos();
+        final boolean was = wantPlay || isPlaying();
+        final int myIdx = idx;
         release();
+        if (!retryFor.equals(it.id)) { retryFor = it.id; retries = 0; }
+        if (!it.local && retries < 3) {
+            // most often the phone just left (or joined) the home Wi-Fi: find the PC again and carry on from here
+            retries++;
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    String base = Conn.pick(ctx);
+                    synchronized (Player.this) {
+                        if (idx != myIdx) return;
+                        if (base != null) playIndex(myIdx, at, was);
+                        else { error = "Can't reach your PC - downloaded songs still play"; wantPlay = false; savedPos = at; changed(); }
+                    }
+                }
+            }).start();
+            return true;
+        }
+        error = "Couldn't play " + it.title;
+        final int ni = idx + 1 < queue.size() ? idx + 1 : -1;
         changed();
+        if (!it.local) {
+            final String probe = resolve(it, 0);
+            final int code = what, more = extra;
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    String why = why(probe, code, more);
+                    synchronized (Player.this) {
+                        if (idx == myIdx || idx == ni) { error = "Couldn't play " + it.title + " - " + why; changed(); }
+                    }
+                }
+            }).start();
+        }
         if (ni >= 0) ui.postDelayed(new Runnable() { @Override public void run() { playIndex(ni, 0, true); } }, 1500);
         return true;
     }
@@ -306,7 +393,7 @@ public class Player implements MediaPlayer.OnPreparedListener, MediaPlayer.OnCom
     synchronized int dur() {
         Item it = current();
         if (it != null && it.dur > 0) return (int) (it.dur * 1000);
-        try { if (mp != null && prepared) return mp.getDuration(); } catch (Exception ignored) { }
+        try { if (mp != null && prepared && mp.getDuration() > 0) return mp.getDuration(); } catch (Exception ignored) { }
         return 0;
     }
 
@@ -324,6 +411,7 @@ public class Player implements MediaPlayer.OnPreparedListener, MediaPlayer.OnCom
     synchronized void pause() {
         wantPlay = false;
         try { if (mp != null && prepared && mp.isPlaying()) mp.pause(); } catch (Exception ignored) { }
+        ui.postDelayed(new Runnable() { @Override public void run() { Updater.maybeInstall(ctx); } }, 60000);
         savedPos = pos();
         persist();
         updateSession();
@@ -347,9 +435,50 @@ public class Player implements MediaPlayer.OnPreparedListener, MediaPlayer.OnCom
         if (it == null) return;
         if (mp == null) { savedPos = ms; changed(); return; }
         if (it.tc) playIndex(idx, ms, isPlaying() || wantPlay);
-        else if (prepared) mp.seekTo(ms);
+        else if (prepared) jump(ms);
         else seekAfter = ms;
         updateSession();
+    }
+
+    int seekTok = 0;
+
+    /** Jump inside a song. If the phone can't do it with this file, the PC starts the song at that spot instead. */
+    synchronized void jump(final int ms) {
+        final Item it = current();
+        final MediaPlayer p = mp;
+        if (it == null || p == null) return;
+        final int tok = ++seekTok;
+        final boolean[] done = {false};
+        p.setOnSeekCompleteListener(new MediaPlayer.OnSeekCompleteListener() {
+            @Override
+            public void onSeekComplete(MediaPlayer x) {
+                synchronized (Player.this) {
+                    done[0] = true;
+                    if (tok == seekTok && x == mp && !it.local && Math.abs(pos() - ms) > 5000) fromPC(it, ms);
+                    else changed();
+                }
+            }
+        });
+        try { p.seekTo(ms); } catch (Exception e) { if (!it.local) fromPC(it, ms); return; }
+        if (it.local) return;
+        ui.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                synchronized (Player.this) {
+                    if (tok == seekTok && p == mp && current() == it && (!done[0] || Math.abs(pos() - ms) > 5000)) fromPC(it, ms);
+                }
+            }
+        }, 4000);
+    }
+
+    /** Have the PC send the song from a given spot (converted on the PC, 320 kbps) - works with every file. */
+    synchronized void fromPC(Item it, int ms) {
+        seekTok++;
+        if (!it.tc) {
+            it.tc = true;
+            if (!it.url.contains("tc=1")) it.url += (it.url.contains("?") ? "&" : "?") + "tc=1&br=320";
+        }
+        playIndex(idx, ms, isPlaying() || wantPlay);
     }
 
     synchronized void setRepeat(String r) {
@@ -441,26 +570,30 @@ public class Player implements MediaPlayer.OnPreparedListener, MediaPlayer.OnCom
                     .putLong(MediaMetadata.METADATA_KEY_DURATION, (long) (it.dur * 1000));
             if (it.art.equals(artFor) && artBmp != null) m.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, artBmp);
             session.setMetadata(m.build());
-            if (!it.art.equals(artFor)) loadArt(it.art);
+            if (!it.art.equals(artFor)) loadArt(it.art, artUrl(it));
         }
         PlayerService s = PlayerService.I;
         if (s != null) s.refresh();
     }
 
-    void loadArt(final String url) {
-        artFor = url;
+    void loadArt(final String key, final String url) {
+        artFor = key;
         artBmp = null;
+        if (url == null) return;
         new Thread(new Runnable() {
             @Override
             public void run() {
                 Bitmap b = null;
                 try {
-                    HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
-                    c.setConnectTimeout(8000);
-                    c.setReadTimeout(15000);
-                    InputStream in = c.getInputStream();
-                    b = BitmapFactory.decodeStream(in);
-                    in.close();
+                    if (url.startsWith("file://")) b = BitmapFactory.decodeFile(url.substring(7));
+                    else {
+                        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+                        c.setConnectTimeout(8000);
+                        c.setReadTimeout(15000);
+                        InputStream in = c.getInputStream();
+                        b = BitmapFactory.decodeStream(in);
+                        in.close();
+                    }
                     if (b != null && b.getWidth() > 600) b = Bitmap.createScaledBitmap(b, 600, 600 * b.getHeight() / b.getWidth(), true);
                 } catch (Exception ignored) {
                 }
@@ -468,7 +601,7 @@ public class Player implements MediaPlayer.OnPreparedListener, MediaPlayer.OnCom
                 ui.post(new Runnable() {
                     @Override
                     public void run() {
-                        if (!url.equals(artFor)) return;
+                        if (!key.equals(artFor)) return;
                         artBmp = fb;
                         updateSession();
                     }

@@ -47,10 +47,16 @@ Settings, playlists, pins, covers and the song cache are in `%APPDATA%\MusicGuid
 ## Build an .exe
 Run `build_exe.bat`. It creates `dist\MusicGuide.exe`, which runs without Python.
 
-## Phone app and fractal server
-- `server/`: setup files for the PC that has the music (fractal). Each GitHub release includes **MusicGuide-Server.zip**, which contains everything for fractal, phone app included. See `server/READ ME FIRST.txt`.
-- `phone_ui.html`: the phone screens. Fractal serves them, so they update without reinstalling the app.
-- `android/`: the Android app (WebView plus a native player for background playback and lock-screen controls). Build it with `android/build.sh`. The signing key `android/music-guide.jks` stays on this PC; GitHub gets it as the `MG_KEYSTORE_B64` and `MG_KS_PASS` secrets.
+## Phone app (Android)
+The phone connects to **Music Guide on this PC**. The PC reads the music from fractal, so fractal runs nothing extra.
+1. Open the gear button → **Phone app**. With the phone on the same Wi-Fi, scan the QR code and install the app.
+2. Open the app. It finds this PC on the Wi-Fi by itself. Tap it, then click **Allow** on the PC.
+3. **Away from home → Turn on**: Music Guide asks your router to forward one port (48722) to this PC. That port only speaks encrypted HTTPS with this PC's own certificate, and the phone only trusts that certificate, which it learned when you paired at home. Only paired phones get in; each has its own key, and you can remove one under **Paired phones**. No other apps are needed. If the router won't open the port by itself, settings show how to forward it by hand. If your internet provider shares one address between many homes, it can't work, and settings tell you so.
+4. **Downloads**: on an album, playlist or the Pinned tab, tap the download button. Downloaded songs play with no signal at all. The phone's Settings let you choose the download quality and whether to download on Wi-Fi only.
+
+The PC has to be on for streaming. **Keep working when I close this window** keeps serving the phone after you close the app, and **Start with Windows** starts it when the PC turns on.
+
+Source: `phone_ui.html` holds the phone screens. The PC serves them, so they update without reinstalling the app. `android/` holds the app itself: a WebView plus a native player for background playback and lock-screen controls, Wi-Fi discovery, pairing and downloads. Build it with `android/build.sh`. The signing key `android/music-guide.jks` stays on this PC; GitHub gets it as the `MG_KEYSTORE_B64` and `MG_KS_PASS` secrets.
 
 ## Publishing to GitHub
-Double-click **release.bat**. The first time, it creates the `MusicGuide` repository if it doesn't exist, gives GitHub the phone app's signing key, and uploads everything. After that, it asks for a version number and a one-line note. GitHub then builds `MusicGuide.exe`, `MusicGuide.apk` and `MusicGuide-Server.zip` and attaches them to the release.
+Double-click **release.bat**. The first time, it creates the `MusicGuide` repository if it doesn't exist, gives GitHub the phone app's signing key, and uploads everything. After that, it asks for a version number and a one-line note. GitHub then builds `MusicGuide.exe` (with the phone app inside it, for the QR code) and `MusicGuide.apk` and attaches them to the release.

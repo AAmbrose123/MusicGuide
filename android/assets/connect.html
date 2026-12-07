@@ -7,66 +7,127 @@
 <style>
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;min-height:100%;background:#0a0b0f;color:#f3f1ec;font-family:Roboto,system-ui,sans-serif}
-body{padding:40px 24px 30px;overflow-x:hidden}
+body{padding:48px 24px 30px;overflow-x:hidden}
 .bg{position:fixed;inset:0;z-index:-1;overflow:hidden}
 .bg i{position:absolute;border-radius:50%;filter:blur(70px);opacity:.45}
 .bg .a{width:120vw;height:120vw;left:-40vw;top:-50vw;background:radial-gradient(circle,#ff5c8a,transparent 65%);animation:d 18s ease-in-out infinite alternate}
 .bg .b{width:110vw;height:110vw;right:-50vw;bottom:-40vw;background:radial-gradient(circle,#7a5cff,transparent 65%);animation:d 24s ease-in-out infinite alternate-reverse}
 @keyframes d{to{transform:translate(18vw,10vh) scale(1.1)}}
-.logo{width:84px;height:84px;border-radius:26px;margin:20px auto 22px;display:grid;place-items:center;background:linear-gradient(140deg,#ff5c8a,#ff8a5c);box-shadow:0 18px 44px rgba(255,92,138,.4);animation:pop .7s cubic-bezier(.3,1.5,.5,1)}
-.logo svg{width:44px;height:44px;color:#fff;animation:bob 1.4s ease-in-out infinite}
+.logo{width:88px;height:88px;border-radius:28px;margin:14px auto 22px;display:grid;place-items:center;background:linear-gradient(140deg,#ff5c8a,#ff8a5c);box-shadow:0 18px 44px rgba(255,92,138,.4);animation:pop .7s cubic-bezier(.3,1.5,.5,1)}
+.logo svg{width:46px;height:46px;color:#fff;animation:bob 1.4s ease-in-out infinite}
 @keyframes pop{from{transform:scale(.4) rotate(-20deg);opacity:0}}
 @keyframes bob{50%{transform:translateY(-3px) rotate(-6deg)}}
-h1{text-align:center;font-size:30px;margin:0 0 8px;letter-spacing:-.6px}
-p.sub{text-align:center;color:#a7a7b2;margin:0 0 30px;line-height:1.5}
-label{display:block;font-size:12px;font-weight:800;letter-spacing:1.2px;text-transform:uppercase;color:#8a8a96;margin:18px 4px 8px}
-input{width:100%;height:54px;border-radius:16px;border:1px solid rgba(255,255,255,.12);background:rgba(0,0,0,.35);color:#fff;font-size:18px;padding:0 16px;outline:none}
-input:focus{border-color:#ff5c8a}
-#key{letter-spacing:4px;text-transform:uppercase;font-weight:700}
-button{width:100%;height:56px;border:0;border-radius:28px;margin-top:26px;background:#ff5c8a;color:#1d0710;font-size:17px;font-weight:800;box-shadow:0 12px 30px rgba(255,92,138,.4)}
+h1{text-align:center;font-size:28px;margin:0 0 10px;letter-spacing:-.5px}
+p.sub{text-align:center;color:#a7a7b2;margin:0 0 28px;line-height:1.5;font-size:15.5px}
+.step{display:none;animation:in .4s cubic-bezier(.2,1,.3,1)}
+.step.on{display:block}
+@keyframes in{from{opacity:0;transform:translateY(14px)}}
+.radar{position:relative;width:150px;height:150px;margin:6px auto 26px}
+.radar i{position:absolute;inset:0;border-radius:50%;border:2px solid #ff5c8a;opacity:0;animation:ring 2.4s ease-out infinite}
+.radar i:nth-child(2){animation-delay:.8s}.radar i:nth-child(3){animation-delay:1.6s}
+.radar b{position:absolute;inset:50px;border-radius:50%;background:linear-gradient(140deg,#ff5c8a,#ff8a5c);display:grid;place-items:center;box-shadow:0 10px 30px rgba(255,92,138,.5)}
+@keyframes ring{from{transform:scale(.35);opacity:.9}to{transform:scale(1.1);opacity:0}}
+.pc{display:flex;align-items:center;gap:14px;width:100%;padding:16px;border-radius:18px;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.1);color:#fff;font-size:17px;font-weight:700;margin-bottom:10px;text-align:left;animation:in .4s cubic-bezier(.2,1,.3,1) both}
+.pc:active{transform:scale(.97)}
+.pc span{flex:1}.pc small{display:block;color:#a7a7b2;font-weight:500;font-size:13px;margin-top:2px}
+.pc .ic{width:46px;height:46px;border-radius:14px;background:rgba(255,92,138,.18);color:#ff5c8a;display:grid;place-items:center;flex:none}
+button.main{width:100%;height:56px;border:0;border-radius:28px;margin-top:14px;background:#ff5c8a;color:#1d0710;font-size:17px;font-weight:800;box-shadow:0 12px 30px rgba(255,92,138,.4)}
+button.ghost{width:100%;height:52px;border:0;border-radius:26px;margin-top:10px;background:rgba(255,255,255,.08);color:#f3f1ec;font-size:16px;font-weight:700}
 button:active{transform:scale(.96)}
-button.ghost{background:rgba(255,255,255,.08);color:#f3f1ec;box-shadow:none;margin-top:12px}
-.msg{margin-top:18px;padding:14px 16px;border-radius:14px;background:rgba(255,92,138,.15);color:#ffb3c4;line-height:1.45;display:none}
-.msg.on{display:block}
-.msg.ok{background:rgba(74,222,128,.15);color:#a7f3c4}
-.help{margin-top:32px;color:#a7a7b2;font-size:14px;line-height:1.6;background:rgba(255,255,255,.05);border-radius:18px;padding:16px 18px}
-.help b{color:#f3f1ec}
-.help ol{margin:8px 0 0;padding-left:20px}
+input{width:100%;height:54px;border-radius:16px;border:1px solid rgba(255,255,255,.12);background:rgba(0,0,0,.35);color:#fff;font-size:18px;padding:0 16px;outline:none;margin-top:8px}
+input:focus{border-color:#ff5c8a}
+.note{margin-top:18px;padding:14px 16px;border-radius:14px;background:rgba(255,255,255,.06);color:#cfcdd6;line-height:1.5;font-size:14.5px}
+.note b{color:#fff}
+.err{background:rgba(255,92,138,.15);color:#ffb3c4}
+.big{font-size:64px;text-align:center;margin:10px 0}
+.spin{width:44px;height:44px;margin:30px auto;border-radius:50%;border:4px solid #ff5c8a;border-right-color:transparent;animation:sp .8s linear infinite}
+@keyframes sp{to{transform:rotate(360deg)}}
+.check{width:96px;height:96px;margin:10px auto 20px;border-radius:50%;background:#4ade80;display:grid;place-items:center;animation:pop .6s cubic-bezier(.3,1.6,.5,1)}
+a{color:#ff8aa8}
 </style>
 </head>
 <body>
 <div class="bg"><i class="a"></i><i class="b"></i></div>
 <div class="logo"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M9 17.5a3 3 0 1 1-2-2.83V5.6c0-.5.37-.93.87-1l10-1.5A1 1 0 0 1 19 4.1v11.4a3 3 0 1 1-2-2.83V8.2l-8 1.2z"/></svg></div>
-<h1>Music Guide</h1>
-<p class="sub" id="sub">Connect to the PC that has your music.</p>
-<label for="host">Music PC</label>
-<input id="host" value="fractal" autocapitalize="none" autocorrect="off" spellcheck="false">
-<label for="key">Phone code</label>
-<input id="key" placeholder="ABCD-EFGH" autocapitalize="characters" autocorrect="off" spellcheck="false" maxlength="9">
-<button id="go">Connect</button>
-<button class="ghost" id="retry" style="display:none">Try again</button>
-<div class="msg" id="msg"></div>
-<div class="help"><b>Works anywhere, on Wi-Fi or mobile data:</b>
-<ol>
-<li>Install <b>Tailscale</b> (free) on this phone and on fractal, and sign in to the same account on both.</li>
-<li>Run <b>Music Guide Server</b> on fractal. Its setup page shows the phone code.</li>
-<li>Type <b>fractal</b> above, or the 100.x.x.x address shown there, and the code.</li>
-</ol></div>
+
+<!-- connecting to the paired PC -->
+<div class="step" id="s-connecting"><h1>Music Guide</h1><p class="sub" id="cname">Connecting…</p><div class="spin"></div></div>
+
+<!-- looking for PCs -->
+<div class="step" id="s-find"><h1>Find your PC</h1><p class="sub">Looking for Music Guide on this Wi-Fi…</p>
+  <div class="radar"><i></i><i></i><i></i><b><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="#fff" stroke-width="2"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></b></div>
+  <div id="found"></div>
+  <div id="nonefound" style="display:none">
+    <div class="note err">Couldn't find Music Guide on this Wi-Fi.</div>
+    <div class="note">Check that:<br>• this phone is on your <b>home Wi-Fi</b> (not mobile data)<br>• <b>Music Guide is open</b> on your PC<br>• on the PC: gear button → <b>Phone can't find this PC? Fix it</b></div>
+    <button class="main" id="again">Look again</button>
+  </div>
+  <button class="ghost" id="typebtn">Type the PC's name instead</button>
+  <div id="typebox" style="display:none"><input id="host" placeholder="PC name or address (e.g. 192.168.1.20)" autocapitalize="none" autocorrect="off" spellcheck="false"><button class="main" id="typego">Connect</button></div>
+</div>
+
+<!-- waiting for Allow -->
+<div class="step" id="s-wait"><h1 id="wtitle">Click Allow on your PC</h1>
+  <p class="sub" id="wsub">A box popped up in Music Guide on your PC. Click <b>Allow</b> there.</p>
+  <div class="big">💻</div><div class="spin" style="margin-top:10px"></div>
+  <div class="note" id="wclosed" style="display:none">Music Guide isn't open on that PC. Open it there and the box will pop up.</div>
+  <button class="ghost" id="wcancel">Cancel</button>
+</div>
+
+<!-- done -->
+<div class="step" id="s-done"><div class="check"><svg viewBox="0 0 24 24" width="52" height="52" fill="none" stroke="#08210f" stroke-width="3"><path d="m5 12 5 5 9-10"/></svg></div>
+  <h1>Connected!</h1><p class="sub" id="dsub">Your music is on its way.</p></div>
+
+<!-- can't reach the paired PC and nothing saved for offline -->
+<div class="step" id="s-lost"><h1>Can't reach your PC</h1>
+  <p class="sub" id="lsub">Is your PC on, with Music Guide running?</p>
+  <div class="note" id="lnote"></div>
+  <div class="note" id="ldetail" style="display:none;font-family:monospace;font-size:12px;white-space:pre-wrap;color:#a7a7b2"></div>
+  <button class="main" id="lretry">Try again</button>
+  <button class="ghost" id="lrepair">Pair again</button>
+</div>
+
 <script>
 const $=s=>document.querySelector(s);
-try{const s=JSON.parse(Native.saved());if(s.host)$("#host").value=s.host.replace(/:48721$/,"");if(s.key)$("#key").value=s.key}catch(e){}
-if(location.search.includes("lost")){$("#sub").textContent="Can't reach your music PC right now.";$("#retry").style.display="block";
-  show("Check that fractal is on and that Tailscale is connected on this phone. Music that's already playing keeps going.")}
-function show(t,ok){const m=$("#msg");m.textContent=t;m.className="msg on"+(ok?" ok":"")}
-$("#retry").onclick=()=>Native.retry();
-$("#key").oninput=e=>{let v=e.target.value.toUpperCase().replace(/[^A-Z0-9]/g,"");if(v.length>4)v=v.slice(0,4)+"-"+v.slice(4,8);e.target.value=v};
-$("#go").onclick=()=>{const h=$("#host").value.trim(),k=$("#key").value.trim();if(!h||k.length<9)return show("Type the music PC's name and the 8-character phone code.");
-  $("#go").textContent="Connecting…";Native.test(h,k)};
-window.onTest=r=>{$("#go").textContent="Connect";
-  if(r.error)return show("Couldn't reach "+$("#host").value+". Is fractal on, Music Guide Server running there, and Tailscale connected on this phone?");
-  if(r.app!=="Music Guide")return show("Something answered, but it isn't Music Guide.");
-  if(!r.keyOk)return show("That phone code isn't right. It's shown on fractal's Music Guide setup page.");
-  show("Connected!",true);setTimeout(()=>Native.connect($("#host").value,$("#key").value),300)};
+const show=id=>{document.querySelectorAll(".step").forEach(e=>e.classList.toggle("on",e.id==="s-"+id))};
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+let saved={};try{saved=JSON.parse(Native.saved())}catch(e){}
+const qs=location.search;
+let pcName="your PC";
+if(qs.includes("connecting")){$("#cname").textContent="Connecting to "+(saved.pc||"your PC")+"…";show("connecting")}
+else if(qs.includes("lost")){
+  $("#lsub").textContent=`Is ${saved.pc||"your PC"} on, with Music Guide running?`;
+  $("#lnote").innerHTML=saved.away?"Away from home it uses your PC's private link, so the PC has to be on (Music Guide can keep running after you close its window).":
+    "Away from home: on your PC open Music Guide → gear button → <b>Away from home → Turn on</b>. Until then the phone only works on your home Wi-Fi.";
+  try{const d=Native.problem();if(d){$("#ldetail").textContent="What went wrong:\n"+d;$("#ldetail").style.display="block"}}catch(e){}
+  show("lost")}
+else find();
+function find(){
+  show("find");$("#found").innerHTML="";$("#nonefound").style.display="none";$(".radar").style.display="";
+  Native.discover();
+}
+window.onFound=list=>{
+  $(".radar").style.display=list.length?"none":"";
+  if(!list.length){$(".radar").style.display="none";$("#nonefound").style.display="block";return}
+  $("#found").innerHTML=list.map((p,i)=>`<button class="pc" data-ip="${esc(p.ip)}" data-name="${esc(p.name)}" style="animation-delay:${i*80}ms"><span class="ic"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></span><span>${esc(p.name)}<small>Tap to connect</small></span></button>`).join("")+
+    `<p class="sub" style="margin:14px 0 0;font-size:13.5px">Found ${list.length===1?"your PC":"these PCs"} on this Wi-Fi.</p>`;
+};
+$("#found").onclick=e=>{const b=e.target.closest(".pc");if(!b)return;pcName=b.dataset.name;startPair(b.dataset.ip)};
+$("#again").onclick=find;
+$("#typebtn").onclick=()=>{$("#typebox").style.display="block";$("#typebtn").style.display="none";$("#host").focus()};
+$("#typego").onclick=()=>{const h=$("#host").value.trim();if(h){pcName=h;startPair(h)}};
+function startPair(host){
+  $("#wtitle").textContent="Click Allow on "+pcName;$("#wclosed").style.display="none";show("wait");Native.pair(host);
+}
+window.onPair=(st,detail)=>{
+  if(st==="waiting"){$("#wclosed").style.display=detail==="closed"?"block":"none";return}
+  if(st==="allowed"){$("#dsub").textContent="Connected to "+(detail||pcName)+". Your music is on its way.";show("done");return}
+  const msg={unreachable:"Couldn't reach "+pcName+". Is the phone on the same Wi-Fi?",denied:"That PC said no (or the request expired).",timeout:"Nobody clicked Allow in time.",error:detail||"Something went wrong."}[st]||st;
+  show("find");$("#nonefound").style.display="block";$("#nonefound .err").textContent=msg;$(".radar").style.display="none";
+};
+$("#wcancel").onclick=()=>location.reload();
+$("#lretry").onclick=()=>Native.retry();
+$("#lrepair").onclick=()=>Native.forget();
 window.mgBack=()=>false;
 </script>
 </body>

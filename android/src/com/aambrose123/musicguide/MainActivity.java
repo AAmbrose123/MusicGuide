@@ -8,6 +8,7 @@ import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.graphics.Color;
 import android.net.ConnectivityManager;
+import android.net.Network;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -28,26 +29,24 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
-import java.io.InputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
-import java.net.URLEncoder;
 
 /**
- * Music Guide for Android. The connect screen is built in (assets/connect.html); after that the app shows the
- * page served by the music PC (fractal), so new features arrive by updating the PC - no reinstall. The music itself
- * plays in Player (native), so it keeps going in the background and on the lock screen.
+ * Music Guide for Android. First run: finds Music Guide on the PC over the Wi-Fi and pairs (you click Allow on
+ * the PC). After that it opens the PC's phone page - over the home Wi-Fi, or the PC's away-from-home link anywhere
+ * else - and falls back to a saved copy that plays downloaded songs when there's no connection at all.
+ * Music plays in Player (native), so it keeps going in the background and on the lock screen.
  */
 public class MainActivity extends Activity {
     static final String CONNECT = "file:///android_asset/connect.html";
-    static final int PORT = 48721;
     WebView web;
     SharedPreferences prefs;
+    volatile boolean opening = false;
+    long lastError = 0;
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        prefs = getSharedPreferences("mg", MODE_PRIVATE);
+        prefs = Conn.prefs(this);
         getWindow().setStatusBarColor(0xff0a0b10);
         getWindow().setNavigationBarColor(0xff0a0b10);
         web = new WebView(this);
@@ -56,18 +55,41 @@ public class MainActivity extends Activity {
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setMediaPlaybackRequiresUserGesture(false);
+        s.setAllowFileAccess(true);                    // the offline copy of the phone page and downloaded covers
         s.setUserAgentString(s.getUserAgentString() + " MusicGuideApp/" + version());
         web.addJavascriptInterface(new Bridge(), "Native");
+        web.setWebChromeClient(new android.webkit.WebChromeClient() {    // lets the page open the phone's photo picker
+            @Override
+            public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams p) {
+                if (fileCb != null) fileCb.onReceiveValue(null);
+                fileCb = cb;
+                try {
+                    Intent i = new Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*");
+                    startActivityForResult(Intent.createChooser(i, "Choose a picture"), 42);
+                } catch (Exception e) {
+                    fileCb = null;
+                    return false;
+                }
+                return true;
+            }
+        });
         web.setWebViewClient(new WebViewClient() {
             @Override
             public void onReceivedError(WebView v, WebResourceRequest req, WebResourceError err) {
-                if (req.isForMainFrame() && req.getUrl().toString().startsWith("http")) v.loadUrl(CONNECT + "?lost=1");
+                if (req.isForMainFrame() && req.getUrl().toString().startsWith("http")) {
+                    Conn.note(req.getUrl().toString(), "page: " + err.getDescription());
+                    long now = System.currentTimeMillis();
+                    boolean again = now - lastError < 8000;
+                    lastError = now;
+                    if (again) showOffline(); else openHome();
+                }
             }
 
             @Override
             public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
                 String u = req.getUrl().toString();
-                if (u.startsWith("http") && !u.startsWith(base())) {           // e.g. "From Wikipedia": open in the browser
+                String base = LocalProxy.url(MainActivity.this);
+                if (u.startsWith("http") && !u.startsWith(base)) {   // e.g. "From Wikipedia": the browser
                     try { startActivity(new Intent(Intent.ACTION_VIEW, req.getUrl())); } catch (Exception ignored) { }
                     return true;
                 }
@@ -79,35 +101,98 @@ public class MainActivity extends Activity {
             @Override
             public void run() { web.evaluateJavascript("window.onNative && onNative()", null); }
         };
+        Downloader.get(this).listener = new Runnable() {
+            @Override
+            public void run() { js("window.onDownloads && onDownloads()"); }
+        };
+        watchNetwork();
         if (state != null && web.restoreState(state) != null) return;
         openHome();
     }
 
-    String base() {
-        String h = prefs.getString("host", "");
-        return h.isEmpty() ? "" : "http://" + h + "/";
-    }
-
+    /** Paired: connect (home Wi-Fi first, then the away link), else the saved offline copy. Not paired: find the PC. */
     void openHome() {
-        String h = prefs.getString("host", "");
-        if (h.isEmpty()) web.loadUrl(CONNECT);
-        else web.loadUrl("http://" + h + "/phone?k=" + enc(prefs.getString("key", "")));
+        if (!Conn.paired(this)) { web.loadUrl(CONNECT); return; }
+        if (opening) return;
+        opening = true;
+        web.loadUrl(CONNECT + "?connecting=1");
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final String base = Conn.pick(MainActivity.this);
+                if (base != null) Conn.refresh(MainActivity.this, base);
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        opening = false;
+                        if (base != null) web.loadUrl(LocalProxy.url(MainActivity.this) + "/phone?k=" + Conn.enc(Conn.token(MainActivity.this)));
+                        else showOffline();
+                    }
+                });
+            }
+        }).start();
     }
 
-    static String enc(String s) {
-        try { return URLEncoder.encode(s, "UTF-8"); } catch (Exception e) { return s; }
+    File offlinePage() { return new File(getFilesDir(), "offline/phone_ui.html"); }
+
+    void showOffline() {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                File f = offlinePage();
+                if (f.isFile()) web.loadUrl("file://" + f.getAbsolutePath() + "?offline=1");
+                else web.loadUrl(CONNECT + "?lost=1");
+            }
+        });
     }
 
-    static String hostPort(String h) {
-        h = h.trim().replaceAll("^https?://", "").replaceAll("/.*$", "");
-        if (!h.contains(":")) h += ":" + PORT;
-        return h;
+    /** Coming back into Wi-Fi or signal while showing the offline copy: try the PC again. */
+    void watchNetwork() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            cm.registerDefaultNetworkCallback(new ConnectivityManager.NetworkCallback() {
+                @Override
+                public void onAvailable(Network n) {
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() { web.evaluateJavascript("window.onNetwork && onNetwork()", null); }
+                    });
+                }
+            });
+        } catch (Exception ignored) {
+        }
     }
 
     @Override
     protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
         web.saveState(out);
+    }
+
+    ValueCallback<Uri[]> fileCb;
+
+    @Override
+    protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req == 42 && fileCb != null) {
+            Uri u = res == RESULT_OK && data != null ? data.getData() : null;
+            fileCb.onReceiveValue(u == null ? null : new Uri[]{u});
+            fileCb = null;
+        }
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        Updater.visible = true;
+        Updater.check(this, false);
+    }
+
+    @Override
+    protected void onStop() {
+        Updater.visible = false;
+        Updater.maybeInstall(this);          // left the app with nothing playing: a good moment to update
+        super.onStop();
     }
 
     @Override
@@ -139,10 +224,7 @@ public class MainActivity extends Activity {
     }
 
     long versionCode() {
-        try {
-            if (Build.VERSION.SDK_INT >= 28) return getPackageManager().getPackageInfo(getPackageName(), 0).getLongVersionCode();
-            return getPackageManager().getPackageInfo(getPackageName(), 0).versionCode;
-        } catch (Exception e) { return 0; }
+        try { return getPackageManager().getPackageInfo(getPackageName(), 0).getLongVersionCode(); } catch (Exception e) { return 0; }
     }
 
     void js(final String code) {
@@ -157,51 +239,60 @@ public class MainActivity extends Activity {
         }
     }
 
+    static String phoneName() {
+        String m = Build.MODEL == null ? "Phone" : Build.MODEL;
+        String b = Build.MANUFACTURER == null ? "" : Build.MANUFACTURER;
+        if (!b.isEmpty() && !m.toLowerCase().startsWith(b.toLowerCase())) m = Character.toUpperCase(b.charAt(0)) + b.substring(1) + " " + m;
+        return m;
+    }
+
     /** What the pages can call as Native.something(...) */
     class Bridge {
-        // ---- connecting
+        // ---- finding and pairing with the PC
         @JavascriptInterface
         public String saved() {
             try {
-                return new JSONObject().put("host", prefs.getString("host", "")).put("key", prefs.getString("key", "")).toString();
+                return new JSONObject().put("pc", prefs.getString("pc", "")).put("paired", Conn.paired(MainActivity.this))
+                        .put("phone", phoneName()).put("base", Conn.base(MainActivity.this))
+                        .put("away", prefs.getString("away", "")).toString();
             } catch (Exception e) { return "{}"; }
         }
 
         @JavascriptInterface
-        public void test(final String host, final String key) {
+        public void discover() {
             new Thread(new Runnable() {
                 @Override
                 public void run() {
-                    String hp = hostPort(host), res;
-                    try {
-                        HttpURLConnection c = (HttpURLConnection) new URL("http://" + hp + "/api/ping?k=" + enc(key)).openConnection();
-                        c.setConnectTimeout(6000);
-                        c.setReadTimeout(6000);
-                        InputStream in = c.getInputStream();
-                        ByteArrayOutputStream bo = new ByteArrayOutputStream();
-                        byte[] b = new byte[4096];
-                        int n;
-                        while ((n = in.read(b)) > 0) bo.write(b, 0, n);
-                        JSONObject o = new JSONObject(bo.toString("UTF-8"));
-                        o.put("hostport", hp);
-                        res = o.toString();
-                    } catch (Exception e) {
-                        res = "{\"error\":" + JSONObject.quote(String.valueOf(e.getMessage())) + "}";
-                    }
-                    js("window.onTest && onTest(" + res + ")");
+                    String found = Conn.sweep(MainActivity.this).toString();
+                    js("window.onFound && onFound(" + found + ")");
                 }
             }).start();
         }
 
         @JavascriptInterface
-        public void connect(String host, String key) {
-            prefs.edit().putString("host", hostPort(host)).putString("key", key.trim()).apply();
-            runOnUiThread(new Runnable() { @Override public void run() { openHome(); } });
+        public void pair(final String host) {
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    boolean ok = Conn.pair(MainActivity.this, host.trim(), phoneName(), new Conn.Progress() {
+                        @Override
+                        public void on(String st, String detail) {
+                            js("window.onPair && onPair(" + JSONObject.quote(st) + "," + JSONObject.quote(detail) + ")");
+                        }
+                    });
+                    if (ok) runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            web.postDelayed(new Runnable() { @Override public void run() { openHome(); } }, 900);
+                        }
+                    });
+                }
+            }).start();
         }
 
         @JavascriptInterface
         public void forget() {
-            prefs.edit().remove("key").apply();
+            Conn.forget(MainActivity.this);
             runOnUiThread(new Runnable() { @Override public void run() { web.loadUrl(CONNECT); } });
         }
 
@@ -210,19 +301,41 @@ public class MainActivity extends Activity {
             runOnUiThread(new Runnable() { @Override public void run() { openHome(); } });
         }
 
-        // ---- small cache for the library list (fast start-up)
+        @JavascriptInterface
+        public String problem() { return Conn.problem; }
+
+        @JavascriptInterface
+        public void prefetchArt(String json) {
+            try {
+                org.json.JSONArray a = new org.json.JSONArray(json);
+                java.util.List<String> l = new java.util.ArrayList<>();
+                for (int i = 0; i < a.length(); i++) l.add(a.getString(i));
+                LocalProxy.get(MainActivity.this).prefetch(l);
+            } catch (Exception ignored) { }
+        }
+
+        @JavascriptInterface
+        public boolean online() { return !Conn.base(MainActivity.this).isEmpty(); }
+
+        /** Is the PC reachable again? (used by the offline copy) - answers through onRecheck(true/false) */
+        @JavascriptInterface
+        public void recheck() {
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    String b = Conn.pick(MainActivity.this);
+                    js("window.onRecheck && onRecheck(" + (b != null) + ")");
+                }
+            }).start();
+        }
+
+        // ---- small caches: the library list, playlists/pins, and the page itself (for offline use)
         @JavascriptInterface
         public String cacheGet(String name) {
             try {
                 File f = new File(getFilesDir(), "cache_" + name.replaceAll("\\W", "") + ".json");
                 if (!f.isFile()) return "";
-                FileInputStream in = new FileInputStream(f);
-                ByteArrayOutputStream bo = new ByteArrayOutputStream();
-                byte[] b = new byte[65536];
-                int n;
-                while ((n = in.read(b)) > 0) bo.write(b, 0, n);
-                in.close();
-                return bo.toString("UTF-8");
+                return Conn.read(new FileInputStream(f));
             } catch (Exception e) { return ""; }
         }
 
@@ -231,6 +344,17 @@ public class MainActivity extends Activity {
             try {
                 FileOutputStream o = new FileOutputStream(new File(getFilesDir(), "cache_" + name.replaceAll("\\W", "") + ".json"));
                 o.write(data.getBytes("UTF-8"));
+                o.close();
+            } catch (Exception ignored) { }
+        }
+
+        @JavascriptInterface
+        public void saveOfflinePage(String html) {
+            try {
+                File f = offlinePage();
+                f.getParentFile().mkdirs();
+                FileOutputStream o = new FileOutputStream(f);
+                o.write(html.getBytes("UTF-8"));
                 o.close();
             } catch (Exception ignored) { }
         }
@@ -250,6 +374,17 @@ public class MainActivity extends Activity {
         @JavascriptInterface public void setRepeat(String r) { Player.get(MainActivity.this).setRepeat(r); }
         @JavascriptInterface public String getState() { return Player.get(MainActivity.this).state(); }
 
+        // ---- downloads
+        @JavascriptInterface public void download(String json) { Downloader.get(MainActivity.this).add(json); }
+        @JavascriptInterface public void removeDownloads(String json) { Downloader.get(MainActivity.this).remove(json); }
+        @JavascriptInterface public void cancelDownloads() { Downloader.get(MainActivity.this).cancelAll(); }
+        @JavascriptInterface public String downloads() { return Downloader.get(MainActivity.this).state(); }
+        @JavascriptInterface public String localPath(String id) { return Downloader.get(MainActivity.this).localPath(id); }
+        @JavascriptInterface public String localArt(String al) { return Downloader.get(MainActivity.this).localArt(al); }
+        @JavascriptInterface public String localLyrics(String id) { return Downloader.get(MainActivity.this).localLyrics(id); }
+        @JavascriptInterface public void setWifiOnly(boolean on) { Downloader.get(MainActivity.this).setWifiOnly(on); }
+        @JavascriptInterface public boolean wifiOnly() { return Downloader.get(MainActivity.this).wifiOnly; }
+
         // ---- phone bits
         @JavascriptInterface
         public boolean isMetered() {
@@ -266,8 +401,7 @@ public class MainActivity extends Activity {
         public void vibrate(int ms) {
             try {
                 Vibrator v = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
-                if (Build.VERSION.SDK_INT >= 26) v.vibrate(VibrationEffect.createOneShot(Math.max(5, ms), 60));
-                else v.vibrate(ms);
+                v.vibrate(VibrationEffect.createOneShot(Math.max(5, ms), 60));
             } catch (Exception ignored) { }
         }
 
@@ -283,9 +417,7 @@ public class MainActivity extends Activity {
                             String[] p = c.replaceAll("[^0-9,]", "").split(",");
                             col = Color.rgb(Integer.parseInt(p[0]), Integer.parseInt(p[1]), Integer.parseInt(p[2]));
                         } else col = Color.parseColor(c);
-                        // a very dark version of the album colour behind the clock and battery
-                        int dark = Color.rgb(Color.red(col) / 6 + 6, Color.green(col) / 6 + 6, Color.blue(col) / 6 + 8);
-                        getWindow().setStatusBarColor(dark);
+                        getWindow().setStatusBarColor(Color.rgb(Color.red(col) / 6 + 6, Color.green(col) / 6 + 6, Color.blue(col) / 6 + 8));
                     } catch (Exception ignored) { }
                 }
             });
@@ -293,12 +425,11 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void installUpdate() {
-            final String url = base() + "phone/MusicGuide.apk?k=" + enc(prefs.getString("key", ""));
-            new Thread(new Runnable() { @Override public void run() { downloadAndInstall(url); } }).start();
+            Updater.installNow(MainActivity.this);
         }
     }
 
-    /** Download the new app from the music PC, then open Android's installer ("Update" is all that's left). */
+    /** Download the new app from the PC, then open Android's installer ("Update" is all that's left). */
     void downloadAndInstall(String url) {
         try {
             DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);

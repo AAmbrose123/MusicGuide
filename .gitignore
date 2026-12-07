@@ -4,7 +4,8 @@ dist/
 *.spec
 __pycache__/
 *.pyc
-# the ready-to-copy server folder for fractal is made from the files here (releases include it as a zip)
+# the phone app build (GitHub builds its own; this copy is for the QR code download when running from source)
+phone/
 Fractal Server/
 # the phone app's signing key and builds stay on this PC only (GitHub gets the key as a secret)
 android/build/
